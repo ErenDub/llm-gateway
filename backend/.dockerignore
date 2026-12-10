@@ -1,0 +1,26 @@
+# Virtualenv (rebuilt inside the image)
+.venv/
+
+# Python bytecode and tool caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Tests are not shipped in the runtime image
+tests/
+
+# Secrets — never bake into the image
+.env
+.env.*
+
+# Misc
+.git/
+.DS_Store
+Dockerfile
+.dockerignore

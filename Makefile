@@ -1,4 +1,4 @@
-.PHONY: install dev-backend dev-frontend test lint
+.PHONY: install dev-backend dev-frontend test lint up down logs ps db-shell
 
 install:
 	cd backend && uv sync
@@ -17,3 +17,18 @@ lint:
 	cd backend && uv run ruff check .
 	cd backend && uv run mypy app
 	cd frontend && npm run lint
+
+up:
+	docker compose up --build -d
+
+down:
+	docker compose down
+
+logs:
+	docker compose logs -f backend
+
+ps:
+	docker compose ps
+
+db-shell:
+	docker compose exec db psql -U gateway -d gateway

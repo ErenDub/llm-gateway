@@ -16,6 +16,18 @@ make dev-backend       # http://localhost:8000
 make dev-frontend      # http://localhost:5173
 ```
 
+### Run with Docker
+
+Requirements: Docker with Compose v2.
+
+```bash
+cp .env.example .env   # then set KODIKROUTER_API_KEY and ADMIN_TOKEN
+make up                # build and start Postgres + backend in the background
+```
+
+Open http://localhost:8000/docs for the API docs. Use `make logs` to follow backend logs,
+`make ps` to check container status, `make db-shell` for a psql shell, and `make down` to stop.
+
 ## Tests
 
 ```bash

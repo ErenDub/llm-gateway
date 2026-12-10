@@ -1,5 +1,6 @@
 """Load the model catalog from YAML into an immutable, queryable Catalog."""
 
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -19,10 +20,11 @@ class CatalogError(Exception):
 class Catalog:
     """Read-only view over a validated catalog; aliases keep file order."""
 
-    __slots__ = ("_aliases", "_deployments")
+    __slots__ = ("_aliases", "_deployments", "loaded_at")
 
     _aliases: Mapping[str, ModelAlias]
     _deployments: Mapping[str, Deployment]
+    loaded_at: int
 
     def __init__(self, config: CatalogConfig) -> None:
         aliases = {
@@ -32,6 +34,7 @@ class Catalog:
         deployments = {d.name: d for alias in aliases.values() for d in alias.deployments}
         object.__setattr__(self, "_aliases", MappingProxyType(aliases))
         object.__setattr__(self, "_deployments", MappingProxyType(deployments))
+        object.__setattr__(self, "loaded_at", int(time.time()))
 
     def __setattr__(self, name: str, value: object) -> NoReturn:
         raise AttributeError("Catalog is immutable")

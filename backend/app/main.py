@@ -5,8 +5,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.admin.catalog import router as admin_catalog_router
 from app.api.admin.keys import router as admin_keys_router
 from app.api.errors import register_exception_handlers
+from app.api.v1.models import router as v1_models_router
 from app.catalog import Catalog, CatalogError, load_catalog
 from app.config import get_settings
 from app.db.session import engine
@@ -57,6 +59,8 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
     app.add_api_route("/healthz", healthz, methods=["GET"])
     app.include_router(admin_keys_router)
+    app.include_router(admin_catalog_router)
+    app.include_router(v1_models_router)
     return app
 
 

@@ -19,7 +19,7 @@
 - frontend/: Vite, React, TS, TanStack Query, React Router, shadcn/ui, Recharts.
 
 ## Layout (backend/app)
-config.py, main.py, db/, api/v1/, api/admin/, api/deps.py, schemas/, catalog/, providers/, routing/, billing/, usage/, security/
+config.py, main.py, db/, api/v1/, api/admin/, api/deps.py, schemas/, catalog/, providers/, routing/, billing/, usage/, security/, services/
 
 ## Working rules
 - Do ONLY the task in the current prompt. Don't touch unrelated files.

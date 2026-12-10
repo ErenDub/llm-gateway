@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.errors import register_exception_handlers
 from app.config import get_settings
 from app.db.session import engine
 
@@ -33,6 +34,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
         expose_headers=EXPOSED_HEADERS,
     )
+    register_exception_handlers(app)
     app.add_api_route("/healthz", healthz, methods=["GET"])
     return app
 

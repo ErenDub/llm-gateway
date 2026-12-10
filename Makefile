@@ -11,6 +11,7 @@ dev-frontend:
 	cd frontend && npm run dev
 
 test:
+	docker compose up -d --wait db
 	cd backend && uv run pytest
 
 lint:

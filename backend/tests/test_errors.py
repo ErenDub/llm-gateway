@@ -1,12 +1,10 @@
-from collections.abc import AsyncIterator
-
 import pytest
-from fastapi import HTTPException
-from httpx import ASGITransport, AsyncClient, Response
+from fastapi import FastAPI, HTTPException
+from httpx import AsyncClient
 from pydantic import BaseModel
 
 from app.api.errors import model_not_found
-from app.main import create_app
+from tests.helpers import assert_openai_error
 
 SECRET = "super secret internal detail"
 
@@ -33,26 +31,13 @@ async def _create_item(item: Item) -> Item:
 
 
 @pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
-    app = create_app()
+def app(app: FastAPI) -> FastAPI:
+    """Shared app plus test-only routes that trigger each error path."""
     app.add_api_route("/test/model-not-found", _raise_model_not_found, methods=["GET"])
     app.add_api_route("/test/forbidden", _raise_forbidden, methods=["GET"])
     app.add_api_route("/test/boom", _raise_runtime_error, methods=["GET"])
     app.add_api_route("/test/items", _create_item, methods=["POST"])
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac
-
-
-def assert_openai_error(resp: Response, status: int, error_type: str) -> dict[str, object]:
-    assert resp.status_code == status
-    body = resp.json()
-    assert set(body) == {"error"}
-    error = body["error"]
-    assert set(error) == {"message", "type", "param", "code"}
-    assert isinstance(error["message"], str) and error["message"]
-    assert error["type"] == error_type
-    return dict(error)
+    return app
 
 
 async def test_gateway_error(client: AsyncClient) -> None:

@@ -47,7 +47,8 @@ Postgres schema is managed with Alembic (`backend/alembic/`). The database URL i
 make test
 ```
 
-Tests use pytest + respx and never call the real KodikRouter API.
+`make test` starts Postgres automatically (only the `db` container); tests use a separate
+`gateway_test` database and never call the real API (upstream calls are mocked with respx).
 
 ## Architecture
 

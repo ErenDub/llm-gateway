@@ -7,6 +7,7 @@ back afterwards, so tests never see each other's data.
 
 import os
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -18,6 +19,7 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.catalog import load_catalog
 from app.config import Settings, get_settings
 from app.db import ApiKey, Base
 from app.db.session import get_session
@@ -28,6 +30,7 @@ from tests.helpers import CreateApiKey
 DEFAULT_TEST_DATABASE_URL = "postgresql+asyncpg://gateway:gateway@localhost:5432/gateway_test"
 TEST_ADMIN_TOKEN = "test-admin-token"
 TEST_KEY_PEPPER = "test-pepper"
+TEST_CATALOG_PATH = Path(__file__).parent / "fixtures" / "catalog.yaml"
 
 
 @pytest.fixture(scope="session")
@@ -37,6 +40,7 @@ def test_settings() -> Settings:
         admin_token=SecretStr(TEST_ADMIN_TOKEN),
         key_pepper=SecretStr(TEST_KEY_PEPPER),
         database_url=os.environ.get("TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL),
+        catalog_path=TEST_CATALOG_PATH,
     )
 
 
@@ -94,7 +98,12 @@ async def db_session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
 
 @pytest.fixture
 def app(db_session: AsyncSession, test_settings: Settings) -> FastAPI:
-    """App wired to the transactional test session and test settings."""
+    """App wired to the transactional test session, test settings and test catalog.
+
+    ASGITransport does not run the lifespan, so the catalog is loaded here instead.
+    Running the real lifespan (e.g. asgi-lifespan) would read get_settings() directly,
+    bypassing the test_settings override, and dispose the global DB engine per test.
+    """
 
     async def _override_session() -> AsyncIterator[AsyncSession]:
         yield db_session
@@ -102,6 +111,7 @@ def app(db_session: AsyncSession, test_settings: Settings) -> FastAPI:
     application = create_app()
     application.dependency_overrides[get_session] = _override_session
     application.dependency_overrides[get_settings] = lambda: test_settings
+    application.state.catalog = load_catalog(test_settings.catalog_path)
     return application
 
 

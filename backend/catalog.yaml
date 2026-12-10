@@ -1,0 +1,66 @@
+# Model catalog for the LLM gateway.
+#
+# - Each top-level key under `models` is a public alias that clients send as `model`.
+# - `deployments` are tried IN ORDER: the first is primary, the rest are fallbacks.
+# - Prices are USD per 1M tokens and MUST be quoted strings (parsed as Decimal).
+# - Deployment names must be unique across the whole catalog.
+# - Not allowed: kodikrouter/auto, "~" alias ids, ":batch" ids.
+# - Prices copied from KodikRouter GET /v1/catalog/models on 10/12/2026 (estimates).
+
+models:
+  smart-chat:
+    description: "High-quality chat with cross-vendor fallback"
+    deployments:
+      - name: smart-chat.claude-opus
+        provider: kodikrouter
+        model_id: anthropic/claude-opus-5.5
+        input_price_per_1m: "4.00"
+        output_price_per_1m: "20.00"
+      - name: smart-chat.gpt
+        provider: kodikrouter
+        model_id: openai/gpt-5.2
+        input_price_per_1m: "1.75"
+        output_price_per_1m: "14.00"
+      - name: smart-chat.gemini
+        provider: kodikrouter
+        model_id: google/gemini-4-carbon
+        input_price_per_1m: "4.00"
+        output_price_per_1m: "20.00"
+
+  fast-chat:
+    description: "Cheap and fast chat for everyday use"
+    deployments:
+      - name: fast-chat.qwen-flash
+        provider: kodikrouter
+        model_id: qwen/qwen3.5-flash-02-23
+        input_price_per_1m: "0.065"
+        output_price_per_1m: "0.26"
+      - name: fast-chat.nemotron
+        provider: kodikrouter
+        model_id: nvidia/nemotron-3.5-lightning
+        input_price_per_1m: "0.05"
+        output_price_per_1m: "0.16"
+      - name: fast-chat.gemma
+        provider: kodikrouter
+        model_id: google/gemma-3-27b-it
+        input_price_per_1m: "0.08"
+        output_price_per_1m: "0.45"
+
+  balanced-chat:
+    description: "Mid-price chat"
+    deployments:
+      - name: balanced-chat.mistral
+        provider: kodikrouter
+        model_id: mistralai/mistral-medium-3-5
+        input_price_per_1m: "1.50"
+        output_price_per_1m: "7.50"
+      - name: balanced-chat.grok
+        provider: kodikrouter
+        model_id: x-ai/grok-4.20
+        input_price_per_1m: "1.25"
+        output_price_per_1m: "2.50"
+      - name: balanced-chat.deepseek
+        provider: kodikrouter
+        model_id: deepseek/deepseek-v4.1-flash-1017:tee
+        input_price_per_1m: "0.30"
+        output_price_per_1m: "1.20"

@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,12 +16,15 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "LLM Gateway"
+    log_level: str = "INFO"
     kodikrouter_api_key: SecretStr = SecretStr("")
     kodikrouter_base_url: str = "https://api.kodikrouter.ru/v1"
     admin_token: SecretStr = SecretStr("")
     key_pepper: SecretStr = SecretStr("")
     database_url: str = "postgresql+asyncpg://gateway:gateway@localhost:5432/gateway"
     cors_origins: list[str] = ["http://localhost:5173"]
+    # Relative paths resolve against the working directory (backend/ locally, /app in Docker).
+    catalog_path: Path = Path("catalog.yaml")
 
 
 @lru_cache

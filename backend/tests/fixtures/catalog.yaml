@@ -1,0 +1,30 @@
+# Stable fake catalog for tests. Never edit to match real KodikRouter models.
+
+models:
+  test-chat:
+    description: "Test alias with two fallbacks"
+    deployments:
+      - name: test-chat.primary
+        provider: kodikrouter
+        model_id: vendor-a/model-1
+        input_price_per_1m: "1.00"
+        output_price_per_1m: "2.00"
+      - name: test-chat.secondary
+        provider: kodikrouter
+        model_id: vendor-b/model-2
+        input_price_per_1m: "0.50"
+        output_price_per_1m: "1.50"
+      - name: test-chat.tertiary
+        provider: kodikrouter
+        model_id: vendor-c/model-3
+        input_price_per_1m: "0.10"
+        output_price_per_1m: "0.20"
+
+  test-single:
+    description: "Test alias with a single deployment"
+    deployments:
+      - name: test-single.only
+        provider: kodikrouter
+        model_id: vendor-a/model-4
+        input_price_per_1m: "3.00"
+        output_price_per_1m: "15.00"

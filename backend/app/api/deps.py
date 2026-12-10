@@ -7,13 +7,14 @@ from datetime import timedelta
 from functools import cache
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
 from app.api.errors import authentication_error
+from app.catalog import Catalog
 from app.config import Settings, get_settings
 from app.db.models import ApiKey
 from app.db.session import get_session
@@ -96,3 +97,9 @@ async def require_admin(
         raise authentication_error(INVALID_ADMIN_TOKEN_MESSAGE)
     if credentials is None or not safe_equals(credentials.credentials, admin_token):
         raise authentication_error(INVALID_ADMIN_TOKEN_MESSAGE)
+
+
+def get_catalog(request: Request) -> Catalog:
+    """Return the model catalog loaded at startup (see app.main.lifespan)."""
+    catalog: Catalog = request.app.state.catalog
+    return catalog

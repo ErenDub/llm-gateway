@@ -1,4 +1,4 @@
-.PHONY: install dev-backend dev-frontend test lint up down logs ps db-shell
+.PHONY: install dev-backend dev-frontend test lint up down logs ps db-shell migrate migration db-reset
 
 install:
 	cd backend && uv sync
@@ -32,3 +32,12 @@ ps:
 
 db-shell:
 	docker compose exec db psql -U gateway -d gateway
+
+migrate:
+	docker compose exec backend alembic upgrade head
+
+migration:
+	cd backend && uv run alembic revision --autogenerate -m "$(m)"
+
+db-reset:
+	docker compose down -v && docker compose up -d db

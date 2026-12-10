@@ -28,6 +28,19 @@ make up                # build and start Postgres + backend in the background
 Open http://localhost:8000/docs for the API docs. Use `make logs` to follow backend logs,
 `make ps` to check container status, `make db-shell` for a psql shell, and `make down` to stop.
 
+## Database & migrations
+
+Postgres schema is managed with Alembic (`backend/alembic/`). The database URL is read from
+`DATABASE_URL` via the app settings, never from `alembic.ini`.
+
+- The backend container runs `alembic upgrade head` on start (`backend/scripts/start.sh`), so
+  `make up` always boots on the latest schema.
+- `make migrate` applies migrations inside the running backend container.
+- `make migration m="add foo"` autogenerates a new revision from the SQLAlchemy models (runs
+  locally, so Postgres must be reachable at the `DATABASE_URL` in `.env`). Review it before
+  committing.
+- `make db-reset` drops the Postgres volume and starts a fresh, empty `db` service.
+
 ## Tests
 
 ```bash

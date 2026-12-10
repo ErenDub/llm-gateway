@@ -18,8 +18,11 @@ COPY --chown=app:app . .
 
 ENV PATH="/app/.venv/bin:$PATH"
 
+# Ensure the entrypoint is executable even if the build context lost the mode bit.
+RUN chmod +x scripts/start.sh
+
 USER app
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["./scripts/start.sh"]

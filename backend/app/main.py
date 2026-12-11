@@ -21,6 +21,18 @@ from app.routing import Router
 logger = logging.getLogger(__name__)
 
 EXPOSED_HEADERS = ["X-Gateway-Deployment", "X-Gateway-Attempts", "X-Request-Id"]
+MISSING_PEPPER_MESSAGE = (
+    "KEY_PEPPER must be set; generate one with "
+    "python3 -c 'import secrets; print(secrets.token_urlsafe(32))'"
+)
+
+
+def _check_secrets_or_fail(settings: Settings) -> None:
+    """Refuse to start without KEY_PEPPER; warn if ADMIN_TOKEN is unset."""
+    if not settings.key_pepper.get_secret_value():
+        raise RuntimeError(MISSING_PEPPER_MESSAGE)
+    if not settings.admin_token.get_secret_value():
+        logger.warning("ADMIN_TOKEN is not set; all admin endpoints will reject requests.")
 
 
 def _load_catalog_or_fail(settings: Settings) -> Catalog:
@@ -53,6 +65,7 @@ def _build_registry_or_fail(settings: Settings, catalog: Catalog) -> ProviderReg
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Load the catalog, providers and router on startup; release resources on shutdown."""
     settings = get_settings()
+    _check_secrets_or_fail(settings)
     catalog = _load_catalog_or_fail(settings)
     registry = _build_registry_or_fail(settings, catalog)
     app.state.catalog = catalog

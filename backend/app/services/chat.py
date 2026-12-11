@@ -1,9 +1,13 @@
 """Non-streaming chat completion routed across the deployments of a model alias."""
 
+from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import AuthenticatedKey
 from app.api.errors import (
     PASSTHROUGH_STATUSES,
     GatewayError,
@@ -11,8 +15,16 @@ from app.api.errors import (
     upstream_error,
 )
 from app.catalog.models import Deployment
-from app.routing import Attempt, Router, RoutingFailed
+from app.routing import (
+    Attempt,
+    Router,
+    RouteResult,
+    RoutingFailed,
+    elapsed_ms,
+    start_timer,
+)
 from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse
+from app.usage import UsageRecord, safe_record_usage, usage_from_response
 
 MALFORMED_RESPONSE_MESSAGE = "Malformed response from upstream"
 ATTEMPTS_HEADER = "X-Gateway-Attempts"
@@ -46,18 +58,94 @@ def _gateway_error_from_routing(exc: RoutingFailed, alias: str) -> GatewayError:
     return error
 
 
+@dataclass(frozen=True, slots=True)
+class _UsageContext:
+    """Per-request data shared by every usage record written for one chat call."""
+
+    session: AsyncSession
+    api_key_id: UUID
+    request_id: UUID
+    alias: str
+    stream: bool
+    started: float
+
+    async def record_success(
+        self, deployment: Deployment, body: dict[str, Any], attempts: tuple[Attempt, ...]
+    ) -> None:
+        input_tokens, output_tokens = usage_from_response(body)
+        await self._record(200, deployment, None, attempts, input_tokens, output_tokens)
+
+    async def record_error(self, error: GatewayError, attempts: tuple[Attempt, ...]) -> None:
+        await self._record(error.status_code, None, error, attempts, 0, 0)
+
+    async def _record(
+        self,
+        status_code: int,
+        deployment: Deployment | None,
+        error: GatewayError | None,
+        attempts: tuple[Attempt, ...],
+        input_tokens: int,
+        output_tokens: int,
+    ) -> None:
+        record = UsageRecord(
+            request_id=self.request_id,
+            api_key_id=self.api_key_id,
+            alias=self.alias,
+            stream=self.stream,
+            status_code=status_code,
+            final_deployment=deployment,
+            error_type=(error.code or error.type) if error is not None else None,
+            error_message=error.message if error is not None else None,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            latency_ms=elapsed_ms(self.started),
+            attempts=attempts,
+        )
+        await safe_record_usage(self.session, record)
+
+
+async def _route(
+    request: ChatCompletionRequest, router: Router, request_id: str, usage: _UsageContext
+) -> RouteResult:
+    """Route the request, recording usage and re-raising on any client-facing error."""
+    try:
+        return await router.chat(request.model, request.to_upstream_payload(), request_id)
+    except RoutingFailed as exc:
+        error = _gateway_error_from_routing(exc, request.model)
+        await usage.record_error(error, exc.attempts)
+        raise error from exc
+    except GatewayError as error:  # model_not_found: raised before any upstream call
+        await usage.record_error(error, ())
+        raise
+
+
 async def complete_chat(
-    request: ChatCompletionRequest, router: Router, request_id: str
+    request: ChatCompletionRequest,
+    router: Router,
+    session: AsyncSession,
+    api_key: AuthenticatedKey,
+    request_id: str,
 ) -> tuple[dict[str, Any], Deployment, tuple[Attempt, ...]]:
     """Run a chat completion and return (response body, serving deployment, attempts).
 
     Unknown aliases raise model_not_found (404) before any upstream call. The
     response's "model" is rewritten to the alias so deployments stay hidden.
     Routing failures and malformed bodies carry X-Gateway-Attempts on the error.
+    Every outcome (success or client-facing error) is recorded as usage, fail-open.
     """
+    usage = _UsageContext(
+        session=session,
+        api_key_id=api_key.id,
+        request_id=UUID(request_id),
+        alias=request.model,
+        stream=request.stream,
+        started=start_timer(),
+    )
+    result = await _route(request, router, request_id, usage)
     try:
-        result = await router.chat(request.model, request.to_upstream_payload(), request_id)
-    except RoutingFailed as exc:
-        raise _gateway_error_from_routing(exc, request.model) from exc
-    _validate_response(result.response, result.attempts)
+        _validate_response(result.response, result.attempts)
+    except GatewayError as error:
+        await usage.record_error(error, result.attempts)
+        raise
+    await usage.record_success(result.deployment, result.response, result.attempts)
     return {**result.response, "model": request.model}, result.deployment, result.attempts

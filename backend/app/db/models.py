@@ -76,6 +76,9 @@ class RequestAttempt(Base):
     """A single upstream attempt (one deployment try) made while serving a request."""
 
     __tablename__ = "request_attempts"
+    __table_args__ = (
+        Index("ix_request_attempts_deployment_created_at", "deployment", "created_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     request_id: Mapped[uuid.UUID] = mapped_column(
@@ -83,6 +86,8 @@ class RequestAttempt(Base):
     )
     attempt_no: Mapped[int] = mapped_column(Integer)
     deployment: Mapped[str] = mapped_column(String(200))
+    provider: Mapped[str] = mapped_column(String(100))
+    model_id: Mapped[str] = mapped_column(String(200))
     status_code: Mapped[int | None] = mapped_column(Integer)
     error: Mapped[str | None] = mapped_column(Text)
     latency_ms: Mapped[int] = mapped_column(Integer)

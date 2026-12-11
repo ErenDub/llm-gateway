@@ -7,6 +7,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.middleware import REQUEST_ID_HEADER, REQUEST_ID_STATE_KEY
+from app.providers.base import ProviderError
 from app.schemas.errors import ErrorDetail, ErrorResponse
 
 logger = logging.getLogger(__name__)
@@ -96,6 +98,60 @@ def gateway_timeout(message: str = "Upstream request timed out.") -> GatewayErro
     return GatewayError(504, message, "server_error", code="gateway_timeout")
 
 
+PASSTHROUGH_STATUSES: frozenset[int] = frozenset({400, 404, 422})
+UPSTREAM_AUTH_MESSAGE = "The gateway could not authenticate with the upstream provider."
+UPSTREAM_CREDITS_MESSAGE = "The upstream provider account has insufficient credits."
+UPSTREAM_RATE_LIMIT_MESSAGE = "The upstream provider is rate limiting requests. Please retry later."
+UPSTREAM_ERROR_MESSAGE = "The upstream provider returned an error."
+UPSTREAM_UNAVAILABLE_MESSAGE = "The upstream provider is temporarily unavailable."
+UPSTREAM_TIMEOUT_MESSAGE = "The upstream provider timed out."
+UPSTREAM_CONNECTION_MESSAGE = "The gateway could not connect to the upstream provider."
+
+
+def _upstream_server_error(status_code: int, message: str, code: str) -> GatewayError:
+    return GatewayError(status_code, message, "server_error", code=code)
+
+
+def _gateway_error_from_status(status: int | None, upstream_message: str) -> GatewayError:
+    if status in PASSTHROUGH_STATUSES:
+        return GatewayError(status, upstream_message, "invalid_request_error")
+    if status in (401, 403):
+        return _upstream_server_error(502, UPSTREAM_AUTH_MESSAGE, "upstream_auth_error")
+    if status == 402:
+        return _upstream_server_error(
+            502, UPSTREAM_CREDITS_MESSAGE, "upstream_insufficient_credits"
+        )
+    if status == 429:
+        return GatewayError(429, UPSTREAM_RATE_LIMIT_MESSAGE, "rate_limit_error")
+    if status == 503:
+        return _upstream_server_error(503, UPSTREAM_UNAVAILABLE_MESSAGE, "upstream_unavailable")
+    if status == 504:
+        return _upstream_server_error(504, UPSTREAM_TIMEOUT_MESSAGE, "upstream_timeout")
+    # 500, 502 and any other (or missing) status.
+    return _upstream_server_error(502, UPSTREAM_ERROR_MESSAGE, "upstream_error")
+
+
+def gateway_error_from_provider(err: ProviderError) -> GatewayError:
+    """Translate an upstream ProviderError into the error the client sees.
+
+    Upstream 401/403 (bad or forbidden gateway key) and 402 (gateway account out of
+    credits) describe a problem with the *gateway's* upstream credentials, not with
+    the client's request or the client's own API key. Returning them as-is would
+    tell the client its key is invalid or that it must pay, which is false and
+    unfixable on its side. They therefore become 502 server errors with a distinct
+    code so operators can tell them apart.
+
+    Only the 400/404/422 rows forward the upstream message (it describes the
+    client's own request). Every other row uses a fixed message, so upstream
+    internals, credentials and stack traces never reach the client.
+    """
+    if err.kind == "timeout":
+        return _upstream_server_error(504, UPSTREAM_TIMEOUT_MESSAGE, "upstream_timeout")
+    if err.kind == "connection":
+        return _upstream_server_error(502, UPSTREAM_CONNECTION_MESSAGE, "upstream_connection_error")
+    return _gateway_error_from_status(err.status_code, err.message)
+
+
 def _validation_param(loc: Sequence[int | str]) -> str | None:
     parts = list(loc)
     if parts and parts[0] == "body":
@@ -143,7 +199,13 @@ async def _handle_validation_error(_request: Request, exc: Exception) -> Respons
 
 async def _handle_unexpected(request: Request, exc: Exception) -> Response:
     logger.exception("Unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
-    return GatewayError(500, "Internal server error", "server_error").to_response()
+    response = GatewayError(500, "Internal server error", "server_error").to_response()
+    # This handler runs in ServerErrorMiddleware, outside RequestIdMiddleware,
+    # so the request id header has to be attached here.
+    request_id = getattr(request.state, REQUEST_ID_STATE_KEY, None)
+    if request_id is not None:
+        response.headers[REQUEST_ID_HEADER] = request_id
+    return response
 
 
 def register_exception_handlers(app: FastAPI) -> None:

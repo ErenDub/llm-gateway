@@ -18,6 +18,7 @@ from app.catalog import Catalog
 from app.config import Settings, get_settings
 from app.db.models import ApiKey
 from app.db.session import get_session
+from app.middleware import REQUEST_ID_STATE_KEY
 from app.providers.registry import ProviderRegistry
 from app.security.keys import hash_key, looks_like_key, safe_equals
 
@@ -110,3 +111,9 @@ def get_providers(request: Request) -> ProviderRegistry:
     """Return the provider registry built at startup (see app.main.lifespan)."""
     providers: ProviderRegistry = request.app.state.providers
     return providers
+
+
+def get_request_id(request: Request) -> str:
+    """Return the server-generated request id set by RequestIdMiddleware."""
+    request_id: str = getattr(request.state, REQUEST_ID_STATE_KEY)
+    return request_id

@@ -10,18 +10,19 @@ from app.api.admin.keys import router as admin_keys_router
 from app.api.errors import register_exception_handlers
 from app.api.v1.models import router as v1_models_router
 from app.catalog import Catalog, CatalogError, load_catalog
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.db.session import engine
 from app.logging_config import setup_logging
+from app.providers.registry import ProviderRegistry, build_registry
 
 logger = logging.getLogger(__name__)
 
 EXPOSED_HEADERS = ["X-Gateway-Deployment", "X-Request-Id"]
 
 
-def _load_catalog_or_fail() -> Catalog:
+def _load_catalog_or_fail(settings: Settings) -> Catalog:
     """Load the model catalog; log and re-raise on error so the app refuses to start."""
-    path = get_settings().catalog_path
+    path = settings.catalog_path
     try:
         catalog = load_catalog(path)
     except CatalogError:
@@ -31,12 +32,33 @@ def _load_catalog_or_fail() -> Catalog:
     return catalog
 
 
+def _build_registry_or_fail(settings: Settings, catalog: Catalog) -> ProviderRegistry:
+    """Build the provider registry; refuse to start if the catalog uses an unknown provider."""
+    if not settings.kodikrouter_api_key.get_secret_value():
+        logger.warning("KODIKROUTER_API_KEY is not set; upstream chat requests will fail.")
+    registry = build_registry(settings)
+    missing = catalog.providers() - registry.names()
+    if missing:
+        raise RuntimeError(
+            f"catalog references unregistered providers: {sorted(missing)}; "
+            f"registered: {sorted(registry.names())}"
+        )
+    return registry
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Load the catalog on startup; dispose the DB engine on shutdown."""
-    app.state.catalog = _load_catalog_or_fail()
-    yield
-    await engine.dispose()
+    """Load the catalog and providers on startup; release resources on shutdown."""
+    settings = get_settings()
+    catalog = _load_catalog_or_fail(settings)
+    registry = _build_registry_or_fail(settings, catalog)
+    app.state.catalog = catalog
+    app.state.providers = registry
+    try:
+        yield
+    finally:
+        await registry.aclose_all()
+        await engine.dispose()
 
 
 async def healthz() -> dict[str, str]:

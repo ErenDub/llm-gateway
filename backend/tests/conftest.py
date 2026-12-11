@@ -24,6 +24,7 @@ from app.config import Settings, get_settings
 from app.db import ApiKey, Base
 from app.db.session import get_session
 from app.main import create_app
+from app.providers.registry import build_registry
 from app.services.api_keys import create_key
 from tests.helpers import CreateApiKey
 
@@ -31,6 +32,8 @@ DEFAULT_TEST_DATABASE_URL = "postgresql+asyncpg://gateway:gateway@localhost:5432
 TEST_ADMIN_TOKEN = "test-admin-token"
 TEST_KEY_PEPPER = "test-pepper"
 TEST_CATALOG_PATH = Path(__file__).parent / "fixtures" / "catalog.yaml"
+TEST_UPSTREAM_KEY = "test-upstream-key"
+TEST_UPSTREAM_BASE_URL = "https://upstream.test/v1"
 
 
 @pytest.fixture(scope="session")
@@ -41,6 +44,8 @@ def test_settings() -> Settings:
         key_pepper=SecretStr(TEST_KEY_PEPPER),
         database_url=os.environ.get("TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL),
         catalog_path=TEST_CATALOG_PATH,
+        kodikrouter_api_key=SecretStr(TEST_UPSTREAM_KEY),
+        kodikrouter_base_url=TEST_UPSTREAM_BASE_URL,
     )
 
 
@@ -96,11 +101,12 @@ async def db_session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
             await outer.rollback()
 
 
-@pytest.fixture
-def app(db_session: AsyncSession, test_settings: Settings) -> FastAPI:
-    """App wired to the transactional test session, test settings and test catalog.
+@pytest_asyncio.fixture
+async def app(db_session: AsyncSession, test_settings: Settings) -> AsyncIterator[FastAPI]:
+    """App wired to the transactional test session, settings, catalog and providers.
 
-    ASGITransport does not run the lifespan, so the catalog is loaded here instead.
+    ASGITransport does not run the lifespan, so the catalog and provider registry
+    are set up here instead (the registry is closed after the test).
     Running the real lifespan (e.g. asgi-lifespan) would read get_settings() directly,
     bypassing the test_settings override, and dispose the global DB engine per test.
     """
@@ -112,7 +118,11 @@ def app(db_session: AsyncSession, test_settings: Settings) -> FastAPI:
     application.dependency_overrides[get_session] = _override_session
     application.dependency_overrides[get_settings] = lambda: test_settings
     application.state.catalog = load_catalog(test_settings.catalog_path)
-    return application
+    application.state.providers = build_registry(test_settings)
+    try:
+        yield application
+    finally:
+        await application.state.providers.aclose_all()
 
 
 @pytest_asyncio.fixture

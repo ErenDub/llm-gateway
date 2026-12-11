@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     kodikrouter_api_key: SecretStr = SecretStr("")
     kodikrouter_base_url: str = "https://api.kodikrouter.ru/v1"
+    # Upstream HTTP timeouts in seconds.
+    upstream_connect_timeout: float = 5.0
+    upstream_read_timeout: float = 60.0
     admin_token: SecretStr = SecretStr("")
     key_pepper: SecretStr = SecretStr("")
     database_url: str = "postgresql+asyncpg://gateway:gateway@localhost:5432/gateway"

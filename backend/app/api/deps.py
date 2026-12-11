@@ -18,6 +18,7 @@ from app.catalog import Catalog
 from app.config import Settings, get_settings
 from app.db.models import ApiKey
 from app.db.session import get_session
+from app.providers.registry import ProviderRegistry
 from app.security.keys import hash_key, looks_like_key, safe_equals
 
 logger = logging.getLogger(__name__)
@@ -103,3 +104,9 @@ def get_catalog(request: Request) -> Catalog:
     """Return the model catalog loaded at startup (see app.main.lifespan)."""
     catalog: Catalog = request.app.state.catalog
     return catalog
+
+
+def get_providers(request: Request) -> ProviderRegistry:
+    """Return the provider registry built at startup (see app.main.lifespan)."""
+    providers: ProviderRegistry = request.app.state.providers
+    return providers

@@ -15,7 +15,7 @@ from app.config import Settings, get_settings
 from app.db.session import engine
 from app.logging_config import setup_logging
 from app.middleware import RequestIdMiddleware
-from app.providers.registry import ProviderRegistry, build_registry
+from app.providers.registry import KNOWN_PROVIDERS, ProviderRegistry, build_registry
 from app.routing import Router
 
 logger = logging.getLogger(__name__)
@@ -47,35 +47,51 @@ def _load_catalog_or_fail(settings: Settings) -> Catalog:
     return catalog
 
 
-def _build_registry_or_fail(settings: Settings, catalog: Catalog) -> ProviderRegistry:
-    """Build the provider registry; refuse to start if the catalog uses an unknown provider."""
-    if not settings.kodikrouter_api_key.get_secret_value():
-        logger.warning("KODIKROUTER_API_KEY is not set; upstream chat requests will fail.")
-    registry = build_registry(settings)
-    missing = catalog.providers() - registry.names()
+def _check_catalog_providers_or_fail(catalog: Catalog) -> None:
+    """Refuse to start if the catalog uses a provider that build_registry() cannot create."""
+    missing = catalog.providers() - KNOWN_PROVIDERS
     if missing:
         raise RuntimeError(
-            f"catalog references unregistered providers: {sorted(missing)}; "
-            f"registered: {sorted(registry.names())}"
+            f"catalog references unknown providers: {sorted(missing)}; "
+            f"known: {sorted(KNOWN_PROVIDERS)}"
         )
-    return registry
+
+
+def _build_registry(settings: Settings) -> ProviderRegistry:
+    """Build the provider registry (creates the upstream HTTP clients)."""
+    if not settings.kodikrouter_api_key.get_secret_value():
+        logger.warning("KODIKROUTER_API_KEY is not set; upstream chat requests will fail.")
+    return build_registry(settings)
+
+
+async def _release_resources(registry: ProviderRegistry | None) -> None:
+    """Close provider clients (if built) and the DB engine, even if closing one fails."""
+    try:
+        if registry is not None:
+            await registry.aclose_all()
+    finally:
+        await engine.dispose()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Load the catalog, providers and router on startup; release resources on shutdown."""
-    settings = get_settings()
-    _check_secrets_or_fail(settings)
-    catalog = _load_catalog_or_fail(settings)
-    registry = _build_registry_or_fail(settings, catalog)
-    app.state.catalog = catalog
-    app.state.providers = registry
-    app.state.router = Router(catalog, registry)
+    """Load the catalog, providers and router on startup; release resources on shutdown.
+
+    Resources are released even if startup fails partway through.
+    """
+    registry: ProviderRegistry | None = None
     try:
+        settings = get_settings()
+        _check_secrets_or_fail(settings)
+        catalog = _load_catalog_or_fail(settings)
+        _check_catalog_providers_or_fail(catalog)
+        registry = _build_registry(settings)
+        app.state.catalog = catalog
+        app.state.providers = registry
+        app.state.router = Router(catalog, registry)
         yield
     finally:
-        await registry.aclose_all()
-        await engine.dispose()
+        await _release_resources(registry)
 
 
 async def healthz() -> dict[str, str]:

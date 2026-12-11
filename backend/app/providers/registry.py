@@ -1,12 +1,17 @@
 """Registry of upstream providers available to the gateway."""
 
+import logging
 from collections.abc import Iterable
 
 from app.config import Settings
 from app.providers.base import Provider
 from app.providers.openai_compat import OpenAICompatibleProvider
 
+logger = logging.getLogger(__name__)
+
 KODIKROUTER = "kodikrouter"
+# Names build_registry() registers; lets callers validate config before creating clients.
+KNOWN_PROVIDERS: frozenset[str] = frozenset({KODIKROUTER})
 
 
 class ProviderRegistry:
@@ -37,9 +42,12 @@ class ProviderRegistry:
         return set(self._providers)
 
     async def aclose_all(self) -> None:
-        """Close every registered provider."""
+        """Close every registered provider; a failure is logged and does not stop the rest."""
         for provider in self._providers.values():
-            await provider.aclose()
+            try:
+                await provider.aclose()
+            except Exception:
+                logger.exception("Failed to close provider %r", provider.name)
 
 
 def build_registry(settings: Settings) -> ProviderRegistry:

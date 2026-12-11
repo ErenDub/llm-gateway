@@ -25,6 +25,7 @@ from app.db import ApiKey, Base
 from app.db.session import get_session
 from app.main import create_app
 from app.providers.registry import build_registry
+from app.routing import Router
 from app.services.api_keys import create_key
 from tests.helpers import CreateApiKey
 
@@ -105,8 +106,8 @@ async def db_session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
 async def app(db_session: AsyncSession, test_settings: Settings) -> AsyncIterator[FastAPI]:
     """App wired to the transactional test session, settings, catalog and providers.
 
-    ASGITransport does not run the lifespan, so the catalog and provider registry
-    are set up here instead (the registry is closed after the test).
+    ASGITransport does not run the lifespan, so the catalog, provider registry and
+    router are set up here instead (the registry is closed after the test).
     Running the real lifespan (e.g. asgi-lifespan) would read get_settings() directly,
     bypassing the test_settings override, and dispose the global DB engine per test.
     """
@@ -119,6 +120,7 @@ async def app(db_session: AsyncSession, test_settings: Settings) -> AsyncIterato
     application.dependency_overrides[get_settings] = lambda: test_settings
     application.state.catalog = load_catalog(test_settings.catalog_path)
     application.state.providers = build_registry(test_settings)
+    application.state.router = Router(application.state.catalog, application.state.providers)
     try:
         yield application
     finally:

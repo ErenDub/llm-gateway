@@ -1,42 +1,46 @@
-"""Non-streaming chat completion against the deployments of a model alias."""
+"""Non-streaming chat completion routed across the deployments of a model alias."""
 
 from typing import Any
 
 from pydantic import ValidationError
 
 from app.api.errors import gateway_error_from_provider, upstream_error
-from app.catalog import Catalog
 from app.catalog.models import Deployment
-from app.providers.base import ProviderError
-from app.providers.registry import ProviderRegistry
+from app.routing import Attempt, Router, RoutingFailed
 from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse
 
 MALFORMED_RESPONSE_MESSAGE = "Malformed response from upstream"
+ATTEMPTS_HEADER = "X-Gateway-Attempts"
 
 
-def _validate_response(body: dict[str, Any]) -> None:
+def _attempts_headers(attempts: tuple[Attempt, ...]) -> dict[str, str]:
+    return {ATTEMPTS_HEADER: str(len(attempts))}
+
+
+def _validate_response(body: dict[str, Any], attempts: tuple[Attempt, ...]) -> None:
     """Raise 502 upstream_error if the upstream body is not a chat completion."""
     try:
         ChatCompletionResponse.model_validate(body)
     except ValidationError as exc:
-        raise upstream_error(MALFORMED_RESPONSE_MESSAGE) from exc
+        error = upstream_error(MALFORMED_RESPONSE_MESSAGE)
+        error.headers = _attempts_headers(attempts)
+        raise error from exc
 
 
 async def complete_chat(
-    request: ChatCompletionRequest, catalog: Catalog, providers: ProviderRegistry
-) -> tuple[dict[str, Any], Deployment]:
-    """Run a chat completion and return (response body, serving deployment).
+    request: ChatCompletionRequest, router: Router, request_id: str
+) -> tuple[dict[str, Any], Deployment, tuple[Attempt, ...]]:
+    """Run a chat completion and return (response body, serving deployment, attempts).
 
     Unknown aliases raise model_not_found (404) before any upstream call. The
     response's "model" is rewritten to the alias so deployments stay hidden.
+    Routing failures and malformed bodies carry X-Gateway-Attempts on the error.
     """
-    alias = catalog.get(request.model)
-    # Only the first deployment for now; gateway-side fallback is added next.
-    deployment = alias.deployments[0]
-    provider = providers.get(deployment.provider)
     try:
-        body = await provider.chat(deployment.model_id, request.to_upstream_payload())
-    except ProviderError as err:
-        raise gateway_error_from_provider(err) from err
-    _validate_response(body)
-    return {**body, "model": alias.name}, deployment
+        result = await router.chat(request.model, request.to_upstream_payload(), request_id)
+    except RoutingFailed as exc:
+        error = gateway_error_from_provider(exc.error)
+        error.headers = {**(error.headers or {}), **_attempts_headers(exc.attempts)}
+        raise error from exc
+    _validate_response(result.response, result.attempts)
+    return {**result.response, "model": request.model}, result.deployment, result.attempts

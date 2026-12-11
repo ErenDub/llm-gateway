@@ -20,6 +20,7 @@ from app.db.models import ApiKey
 from app.db.session import get_session
 from app.middleware import REQUEST_ID_STATE_KEY
 from app.providers.registry import ProviderRegistry
+from app.routing import Router
 from app.security.keys import hash_key, looks_like_key, safe_equals
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,12 @@ def get_providers(request: Request) -> ProviderRegistry:
     """Return the provider registry built at startup (see app.main.lifespan)."""
     providers: ProviderRegistry = request.app.state.providers
     return providers
+
+
+def get_router(request: Request) -> Router:
+    """Return the deployment router built at startup (see app.main.lifespan)."""
+    router: Router = request.app.state.router
+    return router
 
 
 def get_request_id(request: Request) -> str:

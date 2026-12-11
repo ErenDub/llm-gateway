@@ -16,10 +16,11 @@ from app.db.session import engine
 from app.logging_config import setup_logging
 from app.middleware import RequestIdMiddleware
 from app.providers.registry import ProviderRegistry, build_registry
+from app.routing import Router
 
 logger = logging.getLogger(__name__)
 
-EXPOSED_HEADERS = ["X-Gateway-Deployment", "X-Request-Id"]
+EXPOSED_HEADERS = ["X-Gateway-Deployment", "X-Gateway-Attempts", "X-Request-Id"]
 
 
 def _load_catalog_or_fail(settings: Settings) -> Catalog:
@@ -50,12 +51,13 @@ def _build_registry_or_fail(settings: Settings, catalog: Catalog) -> ProviderReg
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Load the catalog and providers on startup; release resources on shutdown."""
+    """Load the catalog, providers and router on startup; release resources on shutdown."""
     settings = get_settings()
     catalog = _load_catalog_or_fail(settings)
     registry = _build_registry_or_fail(settings, catalog)
     app.state.catalog = catalog
     app.state.providers = registry
+    app.state.router = Router(catalog, registry)
     try:
         yield
     finally:

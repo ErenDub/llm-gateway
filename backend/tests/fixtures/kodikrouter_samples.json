@@ -1,0 +1,96 @@
+{
+  "non_stream_response": {
+    "id": "gen-1765450000-AbCdEfGhIjKlMnOp",
+    "provider": "OpenAI",
+    "model": "openai/gpt-4o-mini",
+    "object": "chat.completion",
+    "created": 1765450000,
+    "choices": [
+      {
+        "logprobs": null,
+        "finish_reason": "stop",
+        "native_finish_reason": "stop",
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Hello! How can I help you today?",
+          "refusal": null,
+          "reasoning": null
+        }
+      }
+    ],
+    "system_fingerprint": "fp_560af6e559",
+    "usage": {
+      "prompt_tokens": 9,
+      "completion_tokens": 9,
+      "total_tokens": 18,
+      "cost": 0.0000067,
+      "is_byok": false,
+      "prompt_tokens_details": {"cached_tokens": 0, "audio_tokens": 0},
+      "cost_details": {"upstream_inference_cost": null, "upstream_inference_prompt_cost": 0.00000135, "upstream_inference_completions_cost": 0.0000054},
+      "completion_tokens_details": {"reasoning_tokens": 0, "image_tokens": 0}
+    },
+    "openrouter_metadata": {"strategy": "direct", "attempts": 1}
+  },
+  "stream_chunk": {
+    "id": "gen-1765450001-QrStUvWxYzAbCdEf",
+    "provider": "OpenAI",
+    "model": "openai/gpt-4o-mini",
+    "object": "chat.completion.chunk",
+    "created": 1765450001,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {"role": "assistant", "content": "Hello"},
+        "finish_reason": null,
+        "native_finish_reason": null,
+        "logprobs": null
+      }
+    ],
+    "system_fingerprint": "fp_560af6e559"
+  },
+  "finish_chunk": {
+    "id": "gen-1765450001-QrStUvWxYzAbCdEf",
+    "provider": "OpenAI",
+    "model": "openai/gpt-4o-mini",
+    "object": "chat.completion.chunk",
+    "created": 1765450001,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {"role": "assistant", "content": ""},
+        "finish_reason": "stop",
+        "native_finish_reason": "stop",
+        "logprobs": null
+      }
+    ],
+    "system_fingerprint": "fp_560af6e559"
+  },
+  "final_chunk_with_usage": {
+    "id": "gen-1765450001-QrStUvWxYzAbCdEf",
+    "provider": "OpenAI",
+    "model": "openai/gpt-4o-mini",
+    "object": "chat.completion.chunk",
+    "created": 1765450001,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {"role": "assistant", "content": ""},
+        "finish_reason": "stop",
+        "native_finish_reason": "stop",
+        "logprobs": null
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 9,
+      "completion_tokens": 9,
+      "total_tokens": 18,
+      "cost": 0.0000067,
+      "is_byok": false,
+      "prompt_tokens_details": {"cached_tokens": 0, "audio_tokens": 0},
+      "cost_details": {"upstream_inference_cost": null, "upstream_inference_prompt_cost": 0.00000135, "upstream_inference_completions_cost": 0.0000054},
+      "completion_tokens_details": {"reasoning_tokens": 0, "image_tokens": 0}
+    },
+    "openrouter_metadata": {"strategy": "direct", "attempts": 1}
+  }
+}

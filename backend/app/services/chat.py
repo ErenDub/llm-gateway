@@ -24,6 +24,7 @@ from app.routing import (
     start_timer,
 )
 from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse
+from app.services.sanitize import sanitize_completion
 from app.usage import UsageRecord, safe_record_usage, usage_from_response
 
 MALFORMED_RESPONSE_MESSAGE = "Malformed response from upstream"
@@ -129,7 +130,9 @@ async def complete_chat(
     """Run a chat completion and return (response body, serving deployment, attempts).
 
     Unknown aliases raise model_not_found (404) before any upstream call. The
-    response's "model" is rewritten to the alias so deployments stay hidden.
+    response is rebuilt from an OpenAI allowlist with "model" set to the alias,
+    so deployments and upstream-only fields stay hidden; usage is recorded from
+    the raw upstream body.
     Routing failures and malformed bodies carry X-Gateway-Attempts on the error.
     Every outcome (success or client-facing error) is recorded as usage, fail-open.
     """
@@ -148,4 +151,4 @@ async def complete_chat(
         await usage.record_error(error, result.attempts)
         raise
     await usage.record_success(result.deployment, result.response, result.attempts)
-    return {**result.response, "model": request.model}, result.deployment, result.attempts
+    return sanitize_completion(result.response, request.model), result.deployment, result.attempts

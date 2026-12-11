@@ -9,6 +9,10 @@ DONE_MARKER = "[DONE]"
 PREVIEW_LEN = 80
 
 
+class SSEDecodeError(ValueError):
+    """An SSE ``data:`` payload is not a valid JSON object."""
+
+
 def _preview(text: str) -> str:
     return text if len(text) <= PREVIEW_LEN else f"{text[:PREVIEW_LEN]}..."
 
@@ -17,9 +21,9 @@ def _parse_data(data: str) -> dict[str, Any]:
     try:
         parsed = json.loads(data)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid JSON in SSE data: {_preview(data)!r}") from exc
+        raise SSEDecodeError(f"Invalid JSON in SSE data: {_preview(data)!r}") from exc
     if not isinstance(parsed, dict):
-        raise ValueError(f"SSE data is not a JSON object: {_preview(data)!r}")
+        raise SSEDecodeError(f"SSE data is not a JSON object: {_preview(data)!r}")
     return parsed
 
 

@@ -3,13 +3,13 @@
 import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import aclosing, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from typing import Any
 
 import httpx
 
 from app.providers.base import ProviderError
-from app.providers.sse import iter_sse_json
+from app.providers.sse import SSEDecodeError, iter_sse_json
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +17,7 @@ CHAT_PATH = "/chat/completions"
 MAX_ERROR_MESSAGE_LEN = 500
 WRITE_TIMEOUT = 10.0
 POOL_TIMEOUT = 5.0
+BAD_GATEWAY = 502
 # Upstream routing params are never forwarded: fallback is implemented in the gateway.
 STRIPPED_FIELDS = ("models", "route")
 
@@ -59,12 +60,15 @@ class OpenAICompatibleProvider:
         started = time.perf_counter()
         try:
             response = await self._client.post(CHAT_PATH, json=body)
-        except httpx.TransportError as exc:
+        except httpx.HTTPError as exc:
             raise self._map_error(exc) from exc
         self._log_response(model_id, response.status_code, started)
         if not response.is_success:
             raise self._map_error(response)
-        result: dict[str, Any] = response.json()
+        try:
+            result: dict[str, Any] = response.json()
+        except ValueError as exc:
+            raise self._bad_gateway("Malformed JSON from upstream") from exc
         return result
 
     @asynccontextmanager
@@ -74,30 +78,48 @@ class OpenAICompatibleProvider:
         """Open a streaming chat completion and yield an iterator of parsed SSE chunks.
 
         A non-2xx status is raised as ProviderError before anything is yielded.
-        Transport errors while opening or iterating are mapped to ProviderError.
+        HTTP errors while opening, checking the status or iterating are mapped to
+        ProviderError; exceptions raised by the caller's own code are left untouched.
         The upstream response is closed when the context exits.
         """
         body = self._build_payload(model_id, payload)
         body["stream"] = True
         started = time.perf_counter()
+        async with AsyncExitStack() as stack:
+            response = await self._open_stream(stack, body)
+            self._log_response(model_id, response.status_code, started)
+            await self._raise_for_stream_status(response)
+            chunks = await stack.enter_async_context(aclosing(self._iter_chunks(response)))
+            yield chunks
+
+    async def _open_stream(self, stack: AsyncExitStack, body: dict[str, Any]) -> httpx.Response:
+        """Send the streaming request, registering the response for closing on ``stack``."""
         try:
-            async with self._client.stream("POST", CHAT_PATH, json=body) as response:
-                self._log_response(model_id, response.status_code, started)
-                if not response.is_success:
-                    await response.aread()
-                    raise self._map_error(response)
-                async with aclosing(self._iter_chunks(response)) as chunks:
-                    yield chunks
-        except httpx.TransportError as exc:
+            return await stack.enter_async_context(
+                self._client.stream("POST", CHAT_PATH, json=body)
+            )
+        except httpx.HTTPError as exc:
             raise self._map_error(exc) from exc
 
+    async def _raise_for_stream_status(self, response: httpx.Response) -> None:
+        """Raise ProviderError for a non-2xx streaming response, reading its error body."""
+        if response.is_success:
+            return
+        try:
+            await response.aread()
+        except httpx.HTTPError as exc:
+            raise self._map_error(exc) from exc
+        raise self._map_error(response)
+
     async def _iter_chunks(self, response: httpx.Response) -> AsyncGenerator[dict[str, Any]]:
-        """Parse SSE chunks, mapping transport errors raised mid-stream to ProviderError."""
+        """Parse SSE chunks, mapping mid-stream HTTP and parse errors to ProviderError."""
         try:
             async for chunk in iter_sse_json(response.aiter_lines()):
                 yield chunk
-        except httpx.TransportError as exc:
+        except httpx.HTTPError as exc:
             raise self._map_error(exc) from exc
+        except SSEDecodeError as exc:
+            raise self._bad_gateway("Malformed stream chunk from upstream") from exc
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client."""
@@ -113,7 +135,7 @@ class OpenAICompatibleProvider:
             latency_ms,
         )
 
-    def _map_error(self, error: httpx.TransportError | httpx.Response) -> ProviderError:
+    def _map_error(self, error: httpx.HTTPError | httpx.Response) -> ProviderError:
         """Translate an httpx exception or a non-2xx response into a ProviderError."""
         if isinstance(error, httpx.Response):
             return ProviderError(
@@ -129,11 +151,24 @@ class OpenAICompatibleProvider:
                 kind="timeout",
                 message=f"upstream timeout: {type(error).__name__}",
             )
-        return ProviderError(
-            provider=self.name,
-            kind="connection",
-            message=f"upstream connection error: {type(error).__name__}",
+        if isinstance(error, httpx.TransportError):
+            return ProviderError(
+                provider=self.name,
+                kind="connection",
+                message=f"upstream connection error: {type(error).__name__}",
+            )
+        return self._bad_gateway(f"upstream HTTP error: {type(error).__name__}")
+
+    def _bad_gateway(self, message: str) -> ProviderError:
+        """Build a non-retryable 502 for a broken upstream response (not a transient failure).
+
+        Status 502 alone would be retryable, so the flag is overridden explicitly.
+        """
+        error = ProviderError(
+            provider=self.name, kind="http", message=message, status_code=BAD_GATEWAY
         )
+        error.retryable = False
+        return error
 
 
 def _error_message(response: httpx.Response) -> str:

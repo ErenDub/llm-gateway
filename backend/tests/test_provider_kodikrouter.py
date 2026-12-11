@@ -226,3 +226,68 @@ async def test_stream_error_on_open_raises_before_any_chunk(
     assert exc_info.value.status_code == status
     assert exc_info.value.retryable is retryable
     assert exc_info.value.message == "nope"
+
+
+# --- malformed upstream output ------------------------------------------------------------
+
+
+def _assert_non_retryable_bad_gateway(error: ProviderError, message: str) -> None:
+    assert error.kind == "http"
+    assert error.status_code == 502
+    assert error.retryable is False
+    assert error.message == message
+
+
+async def test_chat_plain_text_success_body_is_bad_gateway(
+    provider: OpenAICompatibleProvider, mock_api: respx.MockRouter
+) -> None:
+    mock_api.post(CHAT_URL).mock(return_value=httpx.Response(200, text="not json at all"))
+
+    error = await _chat_error(provider)
+
+    _assert_non_retryable_bad_gateway(error, "Malformed JSON from upstream")
+
+
+async def test_stream_invalid_json_chunk_is_bad_gateway(
+    provider: OpenAICompatibleProvider, mock_api: respx.MockRouter
+) -> None:
+    good = {"id": "c", "choices": [{"delta": {"content": "a"}}]}
+    body = f"data: {json.dumps(good)}\n\ndata: {{broken\n\n".encode()
+    mock_api.post(CHAT_URL).mock(
+        return_value=httpx.Response(
+            200, content=body, headers={"Content-Type": "text/event-stream"}
+        )
+    )
+    received: list[dict[str, Any]] = []
+
+    with pytest.raises(ProviderError) as exc_info:
+        async with provider.stream(UPSTREAM_MODEL, PAYLOAD) as stream:
+            async for chunk in stream:
+                received.append(chunk)
+
+    assert received == [good]
+    _assert_non_retryable_bad_gateway(exc_info.value, "Malformed stream chunk from upstream")
+
+
+async def test_chat_decoding_error_is_non_retryable_bad_gateway(
+    provider: OpenAICompatibleProvider, mock_api: respx.MockRouter
+) -> None:
+    mock_api.post(CHAT_URL).mock(side_effect=httpx.DecodingError("bad gzip"))
+
+    error = await _chat_error(provider)
+
+    _assert_non_retryable_bad_gateway(error, "upstream HTTP error: DecodingError")
+
+
+async def test_stream_caller_exception_is_not_mapped(
+    provider: OpenAICompatibleProvider, mock_api: respx.MockRouter
+) -> None:
+    mock_api.post(CHAT_URL).mock(
+        return_value=httpx.Response(
+            200, content=_sse_body([]), headers={"Content-Type": "text/event-stream"}
+        )
+    )
+
+    with pytest.raises(httpx.ConnectError):
+        async with provider.stream(UPSTREAM_MODEL, PAYLOAD):
+            raise httpx.ConnectError("raised by caller, not upstream")

@@ -5,7 +5,7 @@
 # - Prices are USD per 1M tokens and MUST be quoted strings (parsed as Decimal).
 # - Deployment names must be unique across the whole catalog.
 # - Not allowed: kodikrouter/auto, "~" alias ids, ":batch" ids.
-# - Prices copied from KodikRouter GET /v1/catalog/models on 10/12/2026 (estimates).
+# - Prices copied from KodikRouter GET /v1/catalog/models on 2026-12-10 (estimates).
 
 models:
   smart-chat:
@@ -30,6 +30,11 @@ models:
   fast-chat:
     description: "Cheap and fast chat for everyday use"
     deployments:
+      - name: fast-chat.gemma
+        provider: kodikrouter
+        model_id: google/gemma-3-27b-it
+        input_price_per_1m: "0.08"
+        output_price_per_1m: "0.45"
       - name: fast-chat.qwen-flash
         provider: kodikrouter
         model_id: qwen/qwen3.5-flash-02-23
@@ -40,11 +45,6 @@ models:
         model_id: nvidia/nemotron-3.5-lightning
         input_price_per_1m: "0.05"
         output_price_per_1m: "0.16"
-      - name: fast-chat.gemma
-        provider: kodikrouter
-        model_id: google/gemma-3-27b-it
-        input_price_per_1m: "0.08"
-        output_price_per_1m: "0.45"
 
   balanced-chat:
     description: "Mid-price chat"

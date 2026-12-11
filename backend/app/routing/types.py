@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.catalog.models import Deployment
-from app.providers.base import ProviderError
+from app.providers.base import ProviderError, UpstreamStream
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +30,19 @@ class RouteResult:
     response: dict[str, Any]
     deployment: Deployment
     attempts: tuple[Attempt, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StreamHandle:
+    """Successful streaming outcome: an open upstream whose first chunk is already read.
+
+    The caller owns ``upstream`` and must ``aclose()`` it.
+    """
+
+    deployment: Deployment
+    attempts: tuple[Attempt, ...]
+    first_chunk: dict[str, Any]
+    upstream: UpstreamStream
 
 
 class RoutingFailed(Exception):

@@ -3,6 +3,7 @@
 import json
 from collections import deque
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, TypeAlias
 
 import httpx
@@ -10,6 +11,7 @@ import pytest
 import respx
 
 UPSTREAM_CHAT_URL = "https://upstream.test/v1/chat/completions"
+SAMPLES_PATH = Path(__file__).parent / "fixtures" / "kodikrouter_samples.json"
 
 # An httpx.Response to return, or a request error (instance or class) to raise.
 Outcome: TypeAlias = httpx.Response | httpx.RequestError | type[httpx.RequestError]
@@ -38,6 +40,23 @@ def ok_response(
         },
     }
     return httpx.Response(200, json=body)
+
+
+def sample_stream_chunks() -> list[dict[str, Any]]:
+    """Three real KodikRouter chunks: content, finish, and finish with usage."""
+    samples: dict[str, dict[str, Any]] = json.loads(SAMPLES_PATH.read_text())
+    return [
+        samples["stream_chunk"],
+        samples["finish_chunk"],
+        samples["final_chunk_with_usage"],
+    ]
+
+
+def sse_response(chunks: Sequence[dict[str, Any]]) -> httpx.Response:
+    """A 200 text/event-stream response: one ``data:`` event per chunk, then ``[DONE]``."""
+    events = [f"data: {json.dumps(chunk)}\n\n" for chunk in chunks]
+    body = "".join([*events, "data: [DONE]\n\n"]).encode()
+    return httpx.Response(200, content=body, headers={"Content-Type": "text/event-stream"})
 
 
 class UpstreamMock:

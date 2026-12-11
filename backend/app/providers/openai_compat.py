@@ -3,12 +3,12 @@
 import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import AsyncExitStack, aclosing, asynccontextmanager
-from typing import Any
+from contextlib import asynccontextmanager
+from typing import Any, NoReturn
 
 import httpx
 
-from app.providers.base import ProviderError
+from app.providers.base import ProviderError, UpstreamStream
 from app.providers.sse import SSEDecodeError, iter_sse_json
 
 logger = logging.getLogger(__name__)
@@ -22,6 +22,30 @@ UNAUTHORIZED = 401
 MISSING_API_KEY_MESSAGE = "Upstream API key is not configured"
 # Upstream routing params are never forwarded: fallback is implemented in the gateway.
 STRIPPED_FIELDS = ("models", "route")
+
+
+class _HttpUpstreamStream:
+    """UpstreamStream backed by an open httpx streaming response."""
+
+    def __init__(self, response: httpx.Response, chunks: AsyncGenerator[dict[str, Any]]) -> None:
+        self._response = response
+        self._chunks = chunks
+        self._closed = False
+
+    @property
+    def chunks(self) -> AsyncIterator[dict[str, Any]]:
+        """Parsed SSE chunks of the upstream response."""
+        return self._chunks
+
+    async def aclose(self) -> None:
+        """Close the chunk iterator and the upstream response; idempotent."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            await self._chunks.aclose()
+        finally:
+            await self._response.aclose()
 
 
 class OpenAICompatibleProvider:
@@ -76,27 +100,37 @@ class OpenAICompatibleProvider:
             raise self._bad_gateway("Malformed JSON from upstream") from exc
         return result
 
+    async def open_stream(self, model_id: str, payload: dict[str, Any]) -> UpstreamStream:
+        """Open a streaming chat completion and return it once the status is known to be 2xx.
+
+        A non-2xx status is raised as ProviderError before returning (the response is
+        closed first). HTTP errors while opening or iterating are mapped to ProviderError.
+        The caller must ``aclose()`` the returned stream.
+        """
+        self._ensure_api_key()
+        body = self._build_payload(model_id, payload)
+        body["stream"] = True
+        started = time.perf_counter()
+        response = await self._send_stream_request(body)
+        self._log_response(model_id, response.status_code, started)
+        if not response.is_success:
+            await self._raise_for_failed_stream(response)
+        return _HttpUpstreamStream(response, self._iter_chunks(response))
+
     @asynccontextmanager
     async def stream(
         self, model_id: str, payload: dict[str, Any]
     ) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
         """Open a streaming chat completion and yield an iterator of parsed SSE chunks.
 
-        A non-2xx status is raised as ProviderError before anything is yielded.
-        HTTP errors while opening, checking the status or iterating are mapped to
-        ProviderError; exceptions raised by the caller's own code are left untouched.
-        The upstream response is closed when the context exits.
+        Thin wrapper over ``open_stream``; the upstream response is always closed on exit.
+        Exceptions raised by the caller's own code are left untouched.
         """
-        self._ensure_api_key()
-        body = self._build_payload(model_id, payload)
-        body["stream"] = True
-        started = time.perf_counter()
-        async with AsyncExitStack() as stack:
-            response = await self._open_stream(stack, body)
-            self._log_response(model_id, response.status_code, started)
-            await self._raise_for_stream_status(response)
-            chunks = await stack.enter_async_context(aclosing(self._iter_chunks(response)))
-            yield chunks
+        upstream = await self.open_stream(model_id, payload)
+        try:
+            yield upstream.chunks
+        finally:
+            await upstream.aclose()
 
     def _ensure_api_key(self) -> None:
         """Fail without sending a request when no upstream API key is configured.
@@ -111,23 +145,22 @@ class OpenAICompatibleProvider:
                 status_code=UNAUTHORIZED,
             )
 
-    async def _open_stream(self, stack: AsyncExitStack, body: dict[str, Any]) -> httpx.Response:
-        """Send the streaming request, registering the response for closing on ``stack``."""
+    async def _send_stream_request(self, body: dict[str, Any]) -> httpx.Response:
+        """Send the streaming request and return the response with its body unread."""
         try:
-            return await stack.enter_async_context(
-                self._client.stream("POST", CHAT_PATH, json=body)
-            )
+            request = self._client.build_request("POST", CHAT_PATH, json=body)
+            return await self._client.send(request, stream=True)
         except httpx.HTTPError as exc:
             raise self._map_error(exc) from exc
 
-    async def _raise_for_stream_status(self, response: httpx.Response) -> None:
-        """Raise ProviderError for a non-2xx streaming response, reading its error body."""
-        if response.is_success:
-            return
+    async def _raise_for_failed_stream(self, response: httpx.Response) -> NoReturn:
+        """Read the error body of a non-2xx streaming response, close it, raise ProviderError."""
         try:
             await response.aread()
         except httpx.HTTPError as exc:
             raise self._map_error(exc) from exc
+        finally:
+            await response.aclose()
         raise self._map_error(response)
 
     async def _iter_chunks(self, response: httpx.Response) -> AsyncGenerator[dict[str, Any]]:

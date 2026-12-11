@@ -8,7 +8,7 @@ from typing import Any, TypeAlias
 
 import pytest
 
-from app.providers import ProviderError
+from app.providers import ProviderError, UpstreamStream
 
 FakeOutcome: TypeAlias = dict[str, Any] | ProviderError
 
@@ -36,6 +36,10 @@ class FakeProvider:
         if isinstance(outcome, ProviderError):
             raise outcome
         return copy.deepcopy(outcome)
+
+    async def open_stream(self, model_id: str, payload: dict[str, Any]) -> UpstreamStream:
+        """Streaming is not scripted yet."""
+        raise NotImplementedError("FakeProvider.open_stream is not implemented")
 
     def stream(
         self, model_id: str, payload: dict[str, Any]

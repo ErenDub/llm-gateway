@@ -8,7 +8,7 @@ Retry rules (applied by the gateway's fallback logic, never by the provider itse
 - Retries/fallbacks may happen only before any output has reached the client.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import AbstractAsyncContextManager
 from typing import Any, Literal, Protocol
 
@@ -47,6 +47,19 @@ class ProviderError(Exception):
         return f"{self.provider} {self.kind}{status} ({retry}): {self.message}"
 
 
+class UpstreamStream(Protocol):
+    """An opened upstream streaming response: parsed SSE chunks plus explicit cleanup."""
+
+    @property
+    def chunks(self) -> AsyncIterator[dict[str, Any]]:
+        """Parsed SSE chunks; iteration errors are raised as ProviderError."""
+        ...
+
+    async def aclose(self) -> None:
+        """Close the upstream response. Safe to call more than once."""
+        ...
+
+
 class Provider(Protocol):
     """Async upstream chat-completions provider."""
 
@@ -54,6 +67,13 @@ class Provider(Protocol):
 
     async def chat(self, model_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Perform a non-streaming chat completion and return the JSON body."""
+        ...
+
+    def open_stream(self, model_id: str, payload: dict[str, Any]) -> Awaitable[UpstreamStream]:
+        """Open a streaming chat completion; a non-2xx status raises ProviderError first.
+
+        The caller owns the returned stream and must ``aclose()`` it.
+        """
         ...
 
     def stream(

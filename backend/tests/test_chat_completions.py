@@ -168,14 +168,63 @@ async def test_missing_api_key_returns_401(client: AsyncClient, upstream: respx.
     assert not upstream.called
 
 
-async def test_stream_true_returns_400(
+def _sse_upstream_body() -> bytes:
+    chunks = [
+        {
+            "id": "c1",
+            "object": "chat.completion.chunk",
+            "created": 1_700_000_000,
+            "model": PRIMARY_MODEL_ID,
+            "choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": None}],
+        },
+        {
+            "id": "c1",
+            "object": "chat.completion.chunk",
+            "created": 1_700_000_000,
+            "model": PRIMARY_MODEL_ID,
+            "choices": [],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+        },
+    ]
+    lines = [f"data: {json.dumps(chunk)}\n" for chunk in chunks]
+    return "\n".join([*lines, "data: [DONE]\n", ""]).encode()
+
+
+async def test_stream_true_returns_sse_with_headers(
     client: AsyncClient, auth_headers: dict[str, str], upstream: respx.Route
 ) -> None:
+    upstream.respond(
+        200, content=_sse_upstream_body(), headers={"Content-Type": "text/event-stream"}
+    )
+
+    resp = await _post(client, auth_headers, {**VALID_REQUEST, "stream": True})
+
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert resp.headers["Cache-Control"] == "no-cache"
+    assert resp.headers["X-Accel-Buffering"] == "no"
+    assert resp.headers["X-Gateway-Deployment"] == PRIMARY_DEPLOYMENT
+    assert resp.headers["X-Gateway-Attempts"] == "1"
+    _assert_request_id(resp)
+    events = [line for line in resp.text.split("\n\n") if line]
+    assert events[-1] == "data: [DONE]"
+    first = json.loads(events[0].removeprefix("data: "))
+    assert first["model"] == ALIAS
+    sent = json.loads(upstream.calls.last.request.content)
+    assert sent["stream"] is True
+    assert sent["stream_options"] == {"include_usage": True}
+
+
+async def test_stream_routing_failure_is_json_error(
+    client: AsyncClient, auth_headers: dict[str, str], upstream: respx.Route
+) -> None:
+    upstream.respond(400, json=_upstream_error(f"bad {PRIMARY_MODEL_ID}"))
+
     resp = await _post(client, auth_headers, {**VALID_REQUEST, "stream": True})
 
     error = _assert_error(resp, 400, "invalid_request_error")
-    assert error["param"] == "stream"
-    assert not upstream.called
+    assert PRIMARY_MODEL_ID not in str(error["message"])
+    assert resp.headers["X-Gateway-Attempts"] == "1"
 
 
 # --- upstream errors -------------------------------------------------------------

@@ -5,20 +5,56 @@ from typing import Any
 
 from app.catalog import Catalog
 from app.catalog.models import Deployment, ModelAlias
-from app.providers.base import ProviderError
+from app.providers.base import Provider, ProviderError, UpstreamStream
 from app.providers.registry import ProviderRegistry
-from app.routing.types import Attempt, RouteResult, RoutingFailed, elapsed_ms, start_timer
+from app.routing.types import (
+    Attempt,
+    RouteResult,
+    RoutingFailed,
+    StreamHandle,
+    elapsed_ms,
+    start_timer,
+)
 
 logger = logging.getLogger(__name__)
 
 # Upstream routing params are never forwarded: fallback is implemented in the gateway.
 FORBIDDEN_UPSTREAM_FIELDS = ("models", "route")
+BAD_GATEWAY = 502
 
 
 def _upstream_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Copy the payload without any upstream-side routing fields."""
     # Deliberate defence in depth on top of the request schema's field allowlist.
     return {k: v for k, v in payload.items() if k not in FORBIDDEN_UPSTREAM_FIELDS}
+
+
+def _empty_stream_error(provider: str) -> ProviderError:
+    """Non-retryable 502, like a malformed (non-JSON) upstream body."""
+    error = ProviderError(
+        provider=provider,
+        kind="http",
+        message="Empty stream from upstream",
+        status_code=BAD_GATEWAY,
+    )
+    error.retryable = False
+    return error
+
+
+def _chunk_error(provider: str, chunk: dict[str, Any]) -> ProviderError | None:
+    """Convert an upstream ``{"error": ...}`` first chunk into a ProviderError."""
+    if "error" not in chunk:
+        return None
+    detail = chunk["error"]
+    code = detail.get("code") if isinstance(detail, dict) else None
+    message = detail.get("message") if isinstance(detail, dict) else None
+    status = code if isinstance(code, int) and not isinstance(code, bool) else BAD_GATEWAY
+    return ProviderError(
+        provider=provider,
+        kind="http",
+        message=message if isinstance(message, str) else "Upstream stream error",
+        status_code=status,
+    )
 
 
 def _ok_attempt(attempt_no: int, deployment: Deployment, latency_ms: int) -> Attempt:
@@ -88,6 +124,62 @@ class Router:
         # Catalog validation guarantees at least one deployment per alias.
         assert last_error is not None
         raise RoutingFailed(last_error, tuple(attempts)) from last_error
+
+    async def open_stream(
+        self, alias: str, payload: dict[str, Any], request_id: str
+    ) -> StreamHandle:
+        """Open a streaming completion and read its first chunk, falling back before any output.
+
+        Unknown aliases raise model_not_found before any upstream attempt. The returned
+        handle's upstream is left open; the caller must close it.
+        """
+        model_alias = self._catalog.get(alias)
+        body = _upstream_payload(payload)
+        body["stream"] = True
+        body["stream_options"] = {"include_usage": True}
+        attempts: list[Attempt] = []
+        last_error: ProviderError | None = None
+        for attempt_no, deployment in enumerate(self._candidates(model_alias), start=1):
+            provider = self._providers.get(deployment.provider)
+            started = start_timer()
+            try:
+                upstream, first_chunk = await self._open_first_chunk(provider, deployment, body)
+            except ProviderError as err:
+                attempts.append(_failed_attempt(attempt_no, deployment, err, elapsed_ms(started)))
+                if not err.retryable:
+                    raise RoutingFailed(err, tuple(attempts)) from err
+                self._log_fallback(request_id, deployment, err)
+                last_error = err
+                continue
+            attempts.append(_ok_attempt(attempt_no, deployment, elapsed_ms(started)))
+            return StreamHandle(
+                deployment=deployment,
+                attempts=tuple(attempts),
+                first_chunk=first_chunk,
+                upstream=upstream,
+            )
+        # Catalog validation guarantees at least one deployment per alias.
+        assert last_error is not None
+        raise RoutingFailed(last_error, tuple(attempts)) from last_error
+
+    @staticmethod
+    async def _open_first_chunk(
+        provider: Provider, deployment: Deployment, body: dict[str, Any]
+    ) -> tuple[UpstreamStream, dict[str, Any]]:
+        """Open the upstream and read its first chunk; close it again on any failure."""
+        upstream = await provider.open_stream(deployment.model_id, body)
+        try:
+            try:
+                first_chunk = await anext(upstream.chunks)
+            except StopAsyncIteration:
+                raise _empty_stream_error(provider.name) from None
+            error = _chunk_error(provider.name, first_chunk)
+            if error is not None:
+                raise error
+        except BaseException:
+            await upstream.aclose()
+            raise
+        return upstream, first_chunk
 
     @staticmethod
     def _log_fallback(request_id: str, deployment: Deployment, err: ProviderError) -> None:

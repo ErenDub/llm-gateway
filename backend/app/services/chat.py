@@ -45,7 +45,7 @@ def _validate_response(body: dict[str, Any], attempts: tuple[Attempt, ...]) -> N
         raise error from exc
 
 
-def _gateway_error_from_routing(exc: RoutingFailed, alias: str) -> GatewayError:
+def gateway_error_from_routing(exc: RoutingFailed, alias: str) -> GatewayError:
     """Map a routing failure to the client error, hiding the upstream model_id.
 
     Forwarded upstream messages (400/404/422) may name the deployment's model_id;
@@ -112,7 +112,7 @@ async def _route(
     try:
         return await router.chat(request.model, request.to_upstream_payload(), request_id)
     except RoutingFailed as exc:
-        error = _gateway_error_from_routing(exc, request.model)
+        error = gateway_error_from_routing(exc, request.model)
         await usage.record_error(error, exc.attempts)
         raise error from exc
     except GatewayError as error:  # model_not_found: raised before any upstream call

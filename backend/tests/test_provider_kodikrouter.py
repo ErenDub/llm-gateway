@@ -293,6 +293,91 @@ async def test_stream_caller_exception_is_not_mapped(
             raise httpx.ConnectError("raised by caller, not upstream")
 
 
+class _TrackedStream(httpx.AsyncByteStream):
+    """Response body that records whether it was closed."""
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+        self.close_calls = 0
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self._body
+
+    async def aclose(self) -> None:
+        self.close_calls += 1
+
+
+async def test_open_stream_returns_chunks(
+    provider: OpenAICompatibleProvider, mock_api: respx.MockRouter
+) -> None:
+    chunks = [{"id": "c", "choices": [{"delta": {"content": t}}]} for t in ("a", "b")]
+    route = mock_api.post(CHAT_URL).mock(
+        return_value=httpx.Response(
+            200, content=_sse_body(chunks), headers={"Content-Type": "text/event-stream"}
+        )
+    )
+
+    upstream = await provider.open_stream(UPSTREAM_MODEL, PAYLOAD)
+    try:
+        received = [chunk async for chunk in upstream.chunks]
+    finally:
+        await upstream.aclose()
+
+    assert received == chunks
+    sent = _sent_json(route)
+    assert sent["stream"] is True
+    assert sent["model"] == UPSTREAM_MODEL
+    assert "models" not in sent and "route" not in sent
+
+
+@pytest.mark.parametrize(("status", "retryable"), [(503, True), (400, False)])
+async def test_open_stream_non_2xx_raises_and_closes_response(
+    provider: OpenAICompatibleProvider,
+    mock_api: respx.MockRouter,
+    status: int,
+    retryable: bool,
+) -> None:
+    body = _TrackedStream(json.dumps(_openai_error("nope")).encode())
+    mock_api.post(CHAT_URL).mock(return_value=httpx.Response(status, stream=body))
+
+    with pytest.raises(ProviderError) as exc_info:
+        await provider.open_stream(UPSTREAM_MODEL, PAYLOAD)
+
+    assert exc_info.value.status_code == status
+    assert exc_info.value.retryable is retryable
+    assert exc_info.value.message == "nope"
+    assert body.close_calls >= 1
+
+
+async def test_open_stream_aclose_closes_response_and_is_idempotent(
+    provider: OpenAICompatibleProvider, mock_api: respx.MockRouter
+) -> None:
+    body = _TrackedStream(_sse_body([{"id": "c"}]))
+    mock_api.post(CHAT_URL).mock(
+        return_value=httpx.Response(200, stream=body, headers={"Content-Type": "text/event-stream"})
+    )
+
+    upstream = await provider.open_stream(UPSTREAM_MODEL, PAYLOAD)
+    assert body.close_calls == 0
+
+    await upstream.aclose()
+    await upstream.aclose()
+
+    assert body.close_calls == 1
+
+
+async def test_open_stream_with_empty_api_key_fails_without_request(
+    keyless_provider: OpenAICompatibleProvider, mock_api: respx.MockRouter
+) -> None:
+    route = mock_api.post(CHAT_URL)
+
+    with pytest.raises(ProviderError) as exc_info:
+        await keyless_provider.open_stream(UPSTREAM_MODEL, PAYLOAD)
+
+    _assert_missing_key_error(exc_info.value)
+    assert route.call_count == 0
+
+
 # --- invalid outgoing request ---------------------------------------------------------------
 
 

@@ -20,7 +20,7 @@ from app.db.base import Base
 
 
 class ApiKey(Base):
-    """A client API key. Only the SHA-256 hash of the key is stored."""
+    """A client API key. Only its HMAC-SHA256 digest, keyed by a server-side pepper, is stored."""
 
     __tablename__ = "api_keys"
 

@@ -48,6 +48,7 @@ class OpenAICompatibleProvider:
     def _build_payload(self, model_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         body = dict(payload)
         body["model"] = model_id
+        # Deliberate defence in depth on top of the request schema's field allowlist.
         for field in STRIPPED_FIELDS:
             body.pop(field, None)
         return body

@@ -17,6 +17,7 @@ FORBIDDEN_UPSTREAM_FIELDS = ("models", "route")
 
 def _upstream_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Copy the payload without any upstream-side routing fields."""
+    # Deliberate defence in depth on top of the request schema's field allowlist.
     return {k: v for k, v in payload.items() if k not in FORBIDDEN_UPSTREAM_FIELDS}
 
 

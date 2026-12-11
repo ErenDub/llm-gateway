@@ -5,7 +5,7 @@ description = "Add your description here"
 authors = [
     { name = "Roin", email = "kuntchulia.roin@gmail.com" }
 ]
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
@@ -17,12 +17,9 @@ dependencies = [
     "uvicorn[standard]>=0.56.0",
 ]
 
-[project.scripts]
-backend = "backend:main"
-
-[build-system]
-requires = ["uv_build>=0.13.14,<0.14.0"]
-build-backend = "uv_build"
+[tool.uv]
+# An application, not a library: dependencies only, the project itself is never built.
+package = false
 
 [dependency-groups]
 dev = [

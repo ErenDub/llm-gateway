@@ -187,6 +187,19 @@ async def test_upstream_400_passes_message_through(
     assert error["message"] == "messages: too long"
 
 
+async def test_upstream_400_message_hides_model_id_behind_alias(
+    client: AsyncClient, auth_headers: dict[str, str], upstream: respx.Route
+) -> None:
+    upstream.respond(
+        400, json=_upstream_error(f"{PRIMARY_MODEL_ID} does not support max_tokens > 100")
+    )
+
+    resp = await _post(client, auth_headers)
+
+    error = _assert_error(resp, 400, "invalid_request_error")
+    assert error["message"] == f"{ALIAS} does not support max_tokens > 100"
+
+
 async def test_upstream_401_becomes_502_auth_error(
     client: AsyncClient, auth_headers: dict[str, str], upstream: respx.Route
 ) -> None:

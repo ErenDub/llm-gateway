@@ -4,7 +4,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from app.api.errors import gateway_error_from_provider, upstream_error
+from app.api.errors import (
+    PASSTHROUGH_STATUSES,
+    GatewayError,
+    gateway_error_from_provider,
+    upstream_error,
+)
 from app.catalog.models import Deployment
 from app.routing import Attempt, Router, RoutingFailed
 from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse
@@ -27,6 +32,20 @@ def _validate_response(body: dict[str, Any], attempts: tuple[Attempt, ...]) -> N
         raise error from exc
 
 
+def _gateway_error_from_routing(exc: RoutingFailed, alias: str) -> GatewayError:
+    """Map a routing failure to the client error, hiding the upstream model_id.
+
+    Forwarded upstream messages (400/404/422) may name the deployment's model_id;
+    it is replaced with the public alias so deployments stay hidden.
+    """
+    error = gateway_error_from_provider(exc.error)
+    if exc.attempts and exc.error.status_code in PASSTHROUGH_STATUSES:
+        model_id = exc.attempts[-1].model_id
+        error.message = error.message.replace(model_id, alias)
+    error.headers = {**(error.headers or {}), **_attempts_headers(exc.attempts)}
+    return error
+
+
 async def complete_chat(
     request: ChatCompletionRequest, router: Router, request_id: str
 ) -> tuple[dict[str, Any], Deployment, tuple[Attempt, ...]]:
@@ -39,8 +58,6 @@ async def complete_chat(
     try:
         result = await router.chat(request.model, request.to_upstream_payload(), request_id)
     except RoutingFailed as exc:
-        error = gateway_error_from_provider(exc.error)
-        error.headers = {**(error.headers or {}), **_attempts_headers(exc.attempts)}
-        raise error from exc
+        raise _gateway_error_from_routing(exc, request.model) from exc
     _validate_response(result.response, result.attempts)
     return {**result.response, "model": request.model}, result.deployment, result.attempts

@@ -291,3 +291,78 @@ async def test_stream_caller_exception_is_not_mapped(
     with pytest.raises(httpx.ConnectError):
         async with provider.stream(UPSTREAM_MODEL, PAYLOAD):
             raise httpx.ConnectError("raised by caller, not upstream")
+
+
+# --- invalid outgoing request ---------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def keyless_provider() -> AsyncIterator[OpenAICompatibleProvider]:
+    upstream = OpenAICompatibleProvider(
+        name="kodikrouter",
+        base_url=TEST_UPSTREAM_BASE_URL,
+        api_key="",
+        connect_timeout=1.0,
+        read_timeout=1.0,
+    )
+    yield upstream
+    await upstream.aclose()
+
+
+def _assert_missing_key_error(error: ProviderError) -> None:
+    assert error.kind == "http"
+    assert error.status_code == 401
+    assert error.retryable is False
+    assert error.message == "Upstream API key is not configured"
+
+
+async def test_chat_with_empty_api_key_fails_without_request(
+    keyless_provider: OpenAICompatibleProvider, mock_api: respx.MockRouter
+) -> None:
+    route = mock_api.post(CHAT_URL).mock(return_value=httpx.Response(200, json=COMPLETION))
+
+    error = await _chat_error(keyless_provider)
+
+    _assert_missing_key_error(error)
+    assert not route.called
+    assert not mock_api.calls
+
+
+async def test_stream_with_empty_api_key_fails_without_request(
+    keyless_provider: OpenAICompatibleProvider, mock_api: respx.MockRouter
+) -> None:
+    route = mock_api.post(CHAT_URL).mock(
+        return_value=httpx.Response(
+            200, content=_sse_body([]), headers={"Content-Type": "text/event-stream"}
+        )
+    )
+
+    with pytest.raises(ProviderError) as exc_info:
+        async with keyless_provider.stream(UPSTREAM_MODEL, PAYLOAD):
+            pass
+
+    _assert_missing_key_error(exc_info.value)
+    assert not route.called
+    assert not mock_api.calls
+
+
+async def test_chat_local_protocol_error_is_non_retryable_bad_gateway(
+    provider: OpenAICompatibleProvider, mock_api: respx.MockRouter
+) -> None:
+    mock_api.post(CHAT_URL).mock(side_effect=httpx.LocalProtocolError("Illegal header value"))
+
+    error = await _chat_error(provider)
+
+    _assert_non_retryable_bad_gateway(error, "Invalid upstream request")
+
+
+async def test_stream_local_protocol_error_is_non_retryable_bad_gateway(
+    provider: OpenAICompatibleProvider, mock_api: respx.MockRouter
+) -> None:
+    mock_api.post(CHAT_URL).mock(side_effect=httpx.LocalProtocolError("Illegal header value"))
+
+    with pytest.raises(ProviderError) as exc_info:
+        async with provider.stream(UPSTREAM_MODEL, PAYLOAD):
+            pass
+
+    _assert_non_retryable_bad_gateway(exc_info.value, "Invalid upstream request")

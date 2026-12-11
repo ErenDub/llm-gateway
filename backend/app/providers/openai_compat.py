@@ -18,6 +18,8 @@ MAX_ERROR_MESSAGE_LEN = 500
 WRITE_TIMEOUT = 10.0
 POOL_TIMEOUT = 5.0
 BAD_GATEWAY = 502
+UNAUTHORIZED = 401
+MISSING_API_KEY_MESSAGE = "Upstream API key is not configured"
 # Upstream routing params are never forwarded: fallback is implemented in the gateway.
 STRIPPED_FIELDS = ("models", "route")
 
@@ -34,6 +36,7 @@ class OpenAICompatibleProvider:
         read_timeout: float,
     ) -> None:
         self.name = name
+        self._has_api_key = bool(api_key)
         self._client = httpx.AsyncClient(
             base_url=base_url,
             headers={"Authorization": f"Bearer {api_key}"},
@@ -55,6 +58,7 @@ class OpenAICompatibleProvider:
 
     async def chat(self, model_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Perform a non-streaming chat completion and return the JSON body."""
+        self._ensure_api_key()
         body = self._build_payload(model_id, payload)
         body["stream"] = False
         body.pop("stream_options", None)
@@ -83,6 +87,7 @@ class OpenAICompatibleProvider:
         ProviderError; exceptions raised by the caller's own code are left untouched.
         The upstream response is closed when the context exits.
         """
+        self._ensure_api_key()
         body = self._build_payload(model_id, payload)
         body["stream"] = True
         started = time.perf_counter()
@@ -92,6 +97,19 @@ class OpenAICompatibleProvider:
             await self._raise_for_stream_status(response)
             chunks = await stack.enter_async_context(aclosing(self._iter_chunks(response)))
             yield chunks
+
+    def _ensure_api_key(self) -> None:
+        """Fail without sending a request when no upstream API key is configured.
+
+        Status 401 is not retryable, so the gateway reports an auth error after one attempt.
+        """
+        if not self._has_api_key:
+            raise ProviderError(
+                provider=self.name,
+                kind="http",
+                message=MISSING_API_KEY_MESSAGE,
+                status_code=UNAUTHORIZED,
+            )
 
     async def _open_stream(self, stack: AsyncExitStack, body: dict[str, Any]) -> httpx.Response:
         """Send the streaming request, registering the response for closing on ``stack``."""
@@ -152,6 +170,10 @@ class OpenAICompatibleProvider:
                 kind="timeout",
                 message=f"upstream timeout: {type(error).__name__}",
             )
+        # LocalProtocolError (also a TransportError) means our own outgoing request is
+        # invalid, e.g. an illegal header value: retrying another deployment cannot help.
+        if isinstance(error, httpx.LocalProtocolError):
+            return self._bad_gateway("Invalid upstream request")
         if isinstance(error, httpx.TransportError):
             return ProviderError(
                 provider=self.name,

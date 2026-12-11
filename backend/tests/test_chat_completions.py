@@ -9,8 +9,13 @@ import httpx
 import pytest
 import pytest_asyncio
 import respx
+from fastapi import FastAPI
 from httpx import AsyncClient
+from pydantic import SecretStr
 
+from app.config import Settings
+from app.providers.registry import build_registry
+from app.routing import Router
 from app.schemas.openai import ChatCompletionResponse
 from tests.conftest import TEST_UPSTREAM_BASE_URL
 from tests.helpers import CreateApiKey, assert_openai_error
@@ -289,3 +294,33 @@ async def test_malformed_upstream_body_returns_502(
     error = _assert_error(resp, 502, "server_error")
     assert error["code"] == "upstream_error"
     assert error["message"] == "Malformed response from upstream"
+
+
+# --- missing upstream key --------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def keyless_app(app: FastAPI, test_settings: Settings) -> FastAPI:
+    """Rewire the test app to providers built with an empty KodikRouter key.
+
+    The `app` fixture closes whatever registry is on app.state at teardown.
+    """
+    keyless = test_settings.model_copy(update={"kodikrouter_api_key": SecretStr("")})
+    await app.state.providers.aclose_all()
+    app.state.providers = build_registry(keyless)
+    app.state.router = Router(app.state.catalog, app.state.providers)
+    return app
+
+
+@pytest.mark.usefixtures("keyless_app")
+async def test_missing_upstream_key_is_auth_error_without_fallback(
+    client: AsyncClient, auth_headers: dict[str, str], upstream: respx.Route
+) -> None:
+    upstream.respond(200, json=UPSTREAM_COMPLETION)
+
+    resp = await _post(client, auth_headers)
+
+    error = _assert_error(resp, 502, "server_error")
+    assert error["code"] == "upstream_auth_error"
+    assert resp.headers["X-Gateway-Attempts"] == "1"
+    assert not upstream.called

@@ -42,6 +42,7 @@ class StreamHandle:
     deployment: Deployment
     attempts: tuple[Attempt, ...]
     first_chunk: dict[str, Any]
+    first_chunk_at: float  # perf_counter when the first chunk was read
     upstream: UpstreamStream
 
 

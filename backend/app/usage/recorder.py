@@ -36,6 +36,7 @@ class UsageRecord:
     latency_ms: int
     attempts: tuple[Attempt, ...]
     ttft_ms: int | None = None
+    cancelled: bool = False  # the client disconnected before the stream finished
 
 
 def _truncate(value: str, limit: int) -> str:
@@ -110,6 +111,7 @@ def _build_request_row(record: UsageRecord) -> RequestLog:
         cost=cost,
         latency_ms=record.latency_ms,
         ttft_ms=record.ttft_ms,
+        cancelled=record.cancelled,
     )
 
 

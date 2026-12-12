@@ -16,13 +16,18 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.pool import NullPool
 
 from app.catalog import load_catalog
 from app.config import Settings, get_settings
 from app.db import ApiKey, Base
-from app.db.session import get_session
+from app.db.session import get_session, get_session_factory
 from app.main import create_app
 from app.providers.registry import build_registry
 from app.routing import Router
@@ -115,8 +120,14 @@ async def app(db_session: AsyncSession, test_settings: Settings) -> AsyncIterato
     async def _override_session() -> AsyncIterator[AsyncSession]:
         yield db_session
 
+    # New sessions on the same connection stay inside the rolled-back transaction.
+    session_factory = async_sessionmaker(
+        bind=db_session.bind, join_transaction_mode="create_savepoint", expire_on_commit=False
+    )
+
     application = create_app()
     application.dependency_overrides[get_session] = _override_session
+    application.dependency_overrides[get_session_factory] = lambda: session_factory
     application.dependency_overrides[get_settings] = lambda: test_settings
     application.state.catalog = load_catalog(test_settings.catalog_path)
     application.state.providers = build_registry(test_settings)

@@ -1,7 +1,8 @@
-"""Non-streaming chat completion routed across the deployments of a model alias."""
+"""Chat completions routed across the deployments of a model alias."""
 
+from collections.abc import Awaitable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -18,17 +19,19 @@ from app.catalog.models import Deployment
 from app.routing import (
     Attempt,
     Router,
-    RouteResult,
     RoutingFailed,
     elapsed_ms,
     start_timer,
 )
+from app.routing.types import StreamHandle
 from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse
 from app.services.sanitize import sanitize_completion
 from app.usage import UsageRecord, safe_record_usage, usage_from_response
 
 MALFORMED_RESPONSE_MESSAGE = "Malformed response from upstream"
 ATTEMPTS_HEADER = "X-Gateway-Attempts"
+
+_Routed = TypeVar("_Routed")
 
 
 def _attempts_headers(attempts: tuple[Attempt, ...]) -> dict[str, str]:
@@ -105,19 +108,44 @@ class _UsageContext:
         await safe_record_usage(self.session, record)
 
 
-async def _route(
-    request: ChatCompletionRequest, router: Router, request_id: str, usage: _UsageContext
-) -> RouteResult:
-    """Route the request, recording usage and re-raising on any client-facing error."""
+async def _record_routing_failure(
+    routing: Awaitable[_Routed], alias: str, usage: _UsageContext
+) -> _Routed:
+    """Await a router call, recording usage and re-raising on any client-facing error."""
     try:
-        return await router.chat(request.model, request.to_upstream_payload(), request_id)
+        return await routing
     except RoutingFailed as exc:
-        error = gateway_error_from_routing(exc, request.model)
+        error = gateway_error_from_routing(exc, alias)
         await usage.record_error(error, exc.attempts)
         raise error from exc
     except GatewayError as error:  # model_not_found: raised before any upstream call
         await usage.record_error(error, ())
         raise
+
+
+async def open_chat_stream(
+    request: ChatCompletionRequest,
+    router: Router,
+    session: AsyncSession,
+    api_key: AuthenticatedKey,
+    request_id: str,
+    started: float,
+) -> StreamHandle:
+    """Open a streaming completion, recording usage only if it fails before the stream.
+
+    Failures are recorded and raised as in ``complete_chat``. A returned handle is not
+    recorded here: ``stream_chunks`` does that when the stream ends.
+    """
+    usage = _UsageContext(
+        session=session,
+        api_key_id=api_key.id,
+        request_id=UUID(request_id),
+        alias=request.model,
+        stream=True,
+        started=started,
+    )
+    routing = router.open_stream(request.model, request.to_upstream_payload(), request_id)
+    return await _record_routing_failure(routing, request.model, usage)
 
 
 async def complete_chat(
@@ -144,7 +172,9 @@ async def complete_chat(
         stream=request.stream,
         started=start_timer(),
     )
-    result = await _route(request, router, request_id, usage)
+    result = await _record_routing_failure(
+        router.chat(request.model, request.to_upstream_payload(), request_id), request.model, usage
+    )
     try:
         _validate_response(result.response, result.attempts)
     except GatewayError as error:

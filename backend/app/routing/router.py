@@ -151,11 +151,13 @@ class Router:
                 self._log_fallback(request_id, deployment, err)
                 last_error = err
                 continue
+            first_chunk_at = start_timer()
             attempts.append(_ok_attempt(attempt_no, deployment, elapsed_ms(started)))
             return StreamHandle(
                 deployment=deployment,
                 attempts=tuple(attempts),
                 first_chunk=first_chunk,
+                first_chunk_at=first_chunk_at,
                 upstream=upstream,
             )
         # Catalog validation guarantees at least one deployment per alias.

@@ -7,6 +7,7 @@ from app.catalog import Catalog
 from app.catalog.models import Deployment, ModelAlias
 from app.providers.base import Provider, ProviderError, UpstreamStream
 from app.providers.registry import ProviderRegistry
+from app.routing.faults import FaultInjector
 from app.routing.types import (
     Attempt,
     RouteResult,
@@ -90,13 +91,24 @@ def _failed_attempt(
 class Router:
     """Tries an alias's deployments in order, falling back on retryable errors."""
 
-    def __init__(self, catalog: Catalog, providers: ProviderRegistry) -> None:
+    def __init__(
+        self,
+        catalog: Catalog,
+        providers: ProviderRegistry,
+        faults: FaultInjector | None = None,
+    ) -> None:
         self._catalog = catalog
         self._providers = providers
+        self.faults = faults
 
     def _candidates(self, alias: ModelAlias) -> list[Deployment]:
         # Single place to filter deployments later (e.g. circuit breaker).
         return list(alias.deployments)
+
+    async def _check_fault(self, deployment: Deployment, request_id: str) -> None:
+        """Raise the deployment's injected ProviderError, if fault injection is on."""
+        if self.faults is not None:
+            await self.faults.check(deployment, request_id)
 
     async def chat(self, alias: str, payload: dict[str, Any], request_id: str) -> RouteResult:
         """Run a non-streaming completion; raise RoutingFailed if no deployment serves it.
@@ -111,6 +123,7 @@ class Router:
             provider = self._providers.get(deployment.provider)
             started = start_timer()
             try:
+                await self._check_fault(deployment, request_id)
                 response = await provider.chat(deployment.model_id, body)
             except ProviderError as err:
                 attempts.append(_failed_attempt(attempt_no, deployment, err, elapsed_ms(started)))
@@ -143,6 +156,7 @@ class Router:
             provider = self._providers.get(deployment.provider)
             started = start_timer()
             try:
+                await self._check_fault(deployment, request_id)
                 upstream, first_chunk = await self._open_first_chunk(provider, deployment, body)
             except ProviderError as err:
                 attempts.append(_failed_attempt(attempt_no, deployment, err, elapsed_ms(started)))

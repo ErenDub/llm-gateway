@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:5173"]
     # Relative paths resolve against the working directory (backend/ locally, /app in Docker).
     catalog_path: Path = Path("catalog.yaml")
+    # JSON object of deployment name -> fault, injected at startup (demos and testing only).
+    faults: str = ""
 
 
 @lru_cache

@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.admin.catalog import router as admin_catalog_router
+from app.api.admin.faults import router as admin_faults_router
 from app.api.admin.keys import router as admin_keys_router
 from app.api.errors import register_exception_handlers
 from app.api.v1.chat import router as v1_chat_router
@@ -16,7 +17,8 @@ from app.db.session import engine
 from app.logging_config import setup_logging
 from app.middleware import RequestIdMiddleware
 from app.providers.registry import KNOWN_PROVIDERS, ProviderRegistry, build_registry
-from app.routing import Router
+from app.routing import FaultInjector, Router
+from app.services.faults import parse_faults
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +59,15 @@ def _check_catalog_providers_or_fail(catalog: Catalog) -> None:
         )
 
 
+def _load_faults_or_fail(settings: Settings, catalog: Catalog) -> FaultInjector:
+    """Build the fault injector with the FAULTS setting loaded; raise if it is invalid."""
+    injector = FaultInjector()
+    for deployment, fault in parse_faults(settings.faults, catalog).items():
+        injector.set(deployment, fault)
+        logger.warning("FAULT INJECTION ACTIVE: deployment=%s fault=%s", deployment, fault)
+    return injector
+
+
 def _build_registry(settings: Settings) -> ProviderRegistry:
     """Build the provider registry (creates the upstream HTTP clients)."""
     if not settings.kodikrouter_api_key.get_secret_value():
@@ -75,7 +86,7 @@ async def _release_resources(registry: ProviderRegistry | None) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Load the catalog, providers and router on startup; release resources on shutdown.
+    """Build the catalog, providers, faults and router on startup; release resources on shutdown.
 
     Resources are released even if startup fails partway through.
     """
@@ -85,10 +96,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         _check_secrets_or_fail(settings)
         catalog = _load_catalog_or_fail(settings)
         _check_catalog_providers_or_fail(catalog)
+        faults = _load_faults_or_fail(settings, catalog)
         registry = _build_registry(settings)
         app.state.catalog = catalog
         app.state.providers = registry
-        app.state.router = Router(catalog, registry)
+        app.state.faults = faults
+        app.state.router = Router(catalog, registry, faults)
         yield
     finally:
         await _release_resources(registry)
@@ -117,6 +130,7 @@ def create_app() -> FastAPI:
     app.add_api_route("/healthz", healthz, methods=["GET"])
     app.include_router(admin_keys_router)
     app.include_router(admin_catalog_router)
+    app.include_router(admin_faults_router)
     app.include_router(v1_models_router)
     app.include_router(v1_chat_router)
     return app

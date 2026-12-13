@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.admin.catalog import router as admin_catalog_router
 from app.api.admin.faults import router as admin_faults_router
 from app.api.admin.keys import router as admin_keys_router
+from app.api.admin.usage import router as admin_usage_router
 from app.api.errors import register_exception_handlers
 from app.api.v1.chat import router as v1_chat_router
 from app.api.v1.models import router as v1_models_router
@@ -131,6 +132,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_keys_router)
     app.include_router(admin_catalog_router)
     app.include_router(admin_faults_router)
+    app.include_router(admin_usage_router)
     app.include_router(v1_models_router)
     app.include_router(v1_chat_router)
     return app

@@ -16,16 +16,21 @@ function testClient(): QueryClient {
 
 /**
  * Render as a signed-in admin, with a fresh cache that never retries. Pass the
- * app's client to test what its global error handling does.
+ * app's client to test what its global error handling does. `route` is the
+ * starting URL.
  */
-export function renderWithProviders(ui: ReactElement, client = testClient()) {
+export function renderWithProviders(
+  ui: ReactElement,
+  client = testClient(),
+  route = '/',
+) {
   setAdminToken(ADMIN_TOKEN)
 
   function Providers({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={client}>
         <TooltipProvider>
-          <MemoryRouter>{children}</MemoryRouter>
+          <MemoryRouter initialEntries={[route]}>{children}</MemoryRouter>
         </TooltipProvider>
       </QueryClientProvider>
     )

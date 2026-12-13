@@ -1,19 +1,37 @@
-import { Navigate, Route, Routes } from 'react-router'
+import { lazy, Suspense } from 'react'
+import { Navigate, Outlet, Route, Routes } from 'react-router'
 
 import { AppLayout } from '@/ui/AppLayout'
-import { KeysPage } from '@/pages/keys'
+import { LoadingState } from '@/ui/LoadingState'
 import { NotFoundPage } from '@/pages/notFound'
-import { PlaygroundPage } from '@/pages/playground'
-import { UsagePage } from '@/pages/usage'
+
+// Each page is its own chunk, fetched when its route is first opened.
+const KeysPage = lazy(async () => ({
+  default: (await import('@/pages/keys')).KeysPage,
+}))
+const PlaygroundPage = lazy(async () => ({
+  default: (await import('@/pages/playground')).PlaygroundPage,
+}))
+const UsagePage = lazy(async () => ({
+  default: (await import('@/pages/usage')).UsagePage,
+}))
 
 function App() {
   return (
     <Routes>
       <Route element={<AppLayout />}>
         <Route index element={<Navigate to="/playground" replace />} />
-        <Route path="keys" element={<KeysPage />} />
-        <Route path="playground" element={<PlaygroundPage />} />
-        <Route path="usage" element={<UsagePage />} />
+        <Route
+          element={
+            <Suspense fallback={<LoadingState />}>
+              <Outlet />
+            </Suspense>
+          }
+        >
+          <Route path="keys" element={<KeysPage />} />
+          <Route path="playground" element={<PlaygroundPage />} />
+          <Route path="usage" element={<UsagePage />} />
+        </Route>
         <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>

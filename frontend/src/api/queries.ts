@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 
 import {
   ApiError,
@@ -11,11 +16,14 @@ import {
   type CreatedApiKey,
   type CreateKeyRequest,
   type RequestDetail,
+  type UsageResponse,
 } from './client'
+import type { operations } from './schema'
 
 const DETAIL_POLL_MS = 300
 /** The first lookup and six more: about 2 s in all. */
 const DETAIL_LOOKUPS = 7
+const USAGE_REFETCH_MS = 30_000
 
 export const queryKeys = {
   keys: ['admin', 'keys'],
@@ -79,6 +87,35 @@ export function useCatalog() {
     queryFn: async ({ signal }) =>
       (await apiFetch<CatalogOut>('/admin/catalog', { auth: 'admin', signal }))
         .data,
+  })
+}
+
+type UsageQuery = NonNullable<
+  operations['get_usage_admin_usage_get']['parameters']['query']
+>
+
+export interface UsageParams {
+  /** Inclusive local dates in `tz`, as "YYYY-MM-DD". */
+  from: NonNullable<UsageQuery['from']>
+  to: NonNullable<UsageQuery['to']>
+  tz: NonNullable<UsageQuery['tz']>
+  groupBy?: UsageQuery['group_by']
+}
+
+/** Keeps the last result on screen while another range loads. */
+export function useUsage({ from, to, tz, groupBy = 'day' }: UsageParams) {
+  const params = { from, to, tz, group_by: groupBy }
+  return useQuery({
+    queryKey: [...queryKeys.usage, params],
+    queryFn: async ({ signal }) => {
+      const path = `/admin/usage?${new URLSearchParams(params)}`
+      return (await apiFetch<UsageResponse>(path, { auth: 'admin', signal }))
+        .data
+    },
+    placeholderData: keepPreviousData,
+    refetchInterval: USAGE_REFETCH_MS,
+    // A hidden tab does not poll.
+    refetchIntervalInBackground: false,
   })
 }
 

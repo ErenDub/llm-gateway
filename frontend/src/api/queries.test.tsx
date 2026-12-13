@@ -1,15 +1,24 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setAdminToken } from '@/auth/adminToken'
 import { apiBaseUrl } from '@/config'
 import { ADMIN_TOKEN, errorResponse } from '@/test/handlers'
 import { overrideHandlers } from '@/test/server'
 
-import { useCatalog, useChatCompletion, useRequestDetail } from './queries'
+import {
+  useCatalog,
+  useChatCompletion,
+  useRequestDetail,
+  useUsage,
+} from './queries'
 
 const CHAT_URL = `${apiBaseUrl}/v1/chat/completions`
 const DETAIL_URL = `${apiBaseUrl}/admin/requests/:id`
@@ -19,14 +28,17 @@ const REQUEST = {
   messages: [{ role: 'user' as const, content: 'hi' }],
 }
 
-function render<T>(hook: () => T) {
+function wrapper() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  const wrapper = ({ children }: { children: ReactNode }) => (
+  return ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   )
-  return renderHook(hook, { wrapper })
+}
+
+function render<T>(hook: () => T) {
+  return renderHook(hook, { wrapper: wrapper() })
 }
 
 beforeEach(() => setAdminToken(ADMIN_TOKEN))
@@ -149,5 +161,81 @@ describe('useRequestDetail', () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(calls.times).toHaveLength(1)
+  })
+})
+
+describe('useUsage', () => {
+  const RANGE = { from: '2026-12-07', to: '2026-12-13', tz: 'Asia/Tbilisi' }
+
+  afterEach(() => {
+    focusManager.setFocused(undefined)
+    vi.useRealTimers()
+  })
+
+  /** Echoes `from` back, and records each query string. */
+  function recordedUsage() {
+    const queries: Record<string, string>[] = []
+    overrideHandlers(
+      http.get(`${apiBaseUrl}/admin/usage`, ({ request }) => {
+        if (request.headers.get('Authorization') !== ADMIN_BEARER) {
+          return errorResponse(401, 'Invalid admin token.')
+        }
+        const query = Object.fromEntries(new URL(request.url).searchParams)
+        queries.push(query)
+        return HttpResponse.json({ from: query.from })
+      }),
+    )
+    return queries
+  }
+
+  it('sends the range and zone, grouped by day', async () => {
+    const queries = recordedUsage()
+
+    const { result } = render(() => useUsage(RANGE))
+
+    await waitFor(() =>
+      expect(result.current.data).toEqual({ from: RANGE.from }),
+    )
+    expect(queries).toEqual([{ ...RANGE, group_by: 'day' }])
+  })
+
+  it('sends another grouping', async () => {
+    const queries = recordedUsage()
+
+    const { result } = render(() => useUsage({ ...RANGE, groupBy: 'model' }))
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(queries[0].group_by).toBe('model')
+  })
+
+  it('keeps the previous data while a new range loads', async () => {
+    recordedUsage()
+    const { result, rerender } = renderHook(
+      (from: string) => useUsage({ ...RANGE, from }),
+      { wrapper: wrapper(), initialProps: RANGE.from },
+    )
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    rerender('2026-11-14')
+
+    expect(result.current.data).toEqual({ from: RANGE.from })
+    expect(result.current.isPlaceholderData).toBe(true)
+    await waitFor(() =>
+      expect(result.current.data).toEqual({ from: '2026-11-14' }),
+    )
+  })
+
+  it('refetches every 30 s only while the tab is visible', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const queries = recordedUsage()
+    const { result } = render(() => useUsage(RANGE))
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    await waitFor(() => expect(queries).toHaveLength(2))
+
+    act(() => focusManager.setFocused(false))
+    await act(() => vi.advanceTimersByTimeAsync(90_000))
+    expect(queries).toHaveLength(2)
   })
 })

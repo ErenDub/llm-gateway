@@ -1,4 +1,7 @@
-.PHONY: install dev-backend dev-frontend test lint up down logs ps db-shell migrate migration db-reset
+.PHONY: setup seed install dev-backend dev-frontend test lint up down logs ps db-shell migrate migration db-reset
+
+setup:
+	python3 scripts/init_env.py
 
 install:
 	cd backend && uv sync
@@ -30,6 +33,10 @@ logs:
 
 ps:
 	docker compose ps
+
+# Local alternative (backend not in Docker): cd backend && uv run python -m scripts.seed $(ARGS)
+seed:
+	docker compose exec backend python -m scripts.seed $(ARGS)
 
 db-shell:
 	docker compose exec db psql -U gateway -d gateway

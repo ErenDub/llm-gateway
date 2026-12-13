@@ -23,6 +23,8 @@ from app.services.faults import parse_faults
 
 logger = logging.getLogger(__name__)
 
+PLACEHOLDER_ADMIN_TOKEN = "change-me"
+
 EXPOSED_HEADERS = ["X-Gateway-Deployment", "X-Gateway-Attempts", "X-Request-Id"]
 MISSING_PEPPER_MESSAGE = (
     "KEY_PEPPER must be set; generate one with "
@@ -31,11 +33,14 @@ MISSING_PEPPER_MESSAGE = (
 
 
 def _check_secrets_or_fail(settings: Settings) -> None:
-    """Refuse to start without KEY_PEPPER; warn if ADMIN_TOKEN is unset."""
+    """Refuse to start without KEY_PEPPER; warn if ADMIN_TOKEN is unset or a placeholder."""
     if not settings.key_pepper.get_secret_value():
         raise RuntimeError(MISSING_PEPPER_MESSAGE)
-    if not settings.admin_token.get_secret_value():
+    admin_token = settings.admin_token.get_secret_value()
+    if not admin_token:
         logger.warning("ADMIN_TOKEN is not set; all admin endpoints will reject requests.")
+    elif admin_token == PLACEHOLDER_ADMIN_TOKEN:
+        logger.warning("ADMIN_TOKEN is still 'change-me'; run `make setup` to generate one.")
 
 
 def _load_catalog_or_fail(settings: Settings) -> Catalog:

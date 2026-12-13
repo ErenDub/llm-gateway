@@ -7,26 +7,56 @@ with a React + TypeScript console for managing keys, trying prompts and viewing 
 
 ## Quick start
 
-Requirements: Python 3.11+ with [uv](https://docs.astral.sh/uv/), Node.js with npm.
+Requirements: Docker with Compose v2, `make` and Python 3.9+ (`python3`).
 
-```bash
-cp .env.example .env   # then set KODIKROUTER_API_KEY and ADMIN_TOKEN
-make install           # uv sync (backend) + npm install (frontend)
-make dev-backend       # http://localhost:8000
-make dev-frontend      # http://localhost:5173
-```
+1. Create `.env`:
 
-### Run with Docker
+   ```bash
+   make setup
+   ```
 
-Requirements: Docker with Compose v2.
+   This creates `.env` from `.env.example`, generates `ADMIN_TOKEN` and `KEY_PEPPER`, and prints
+   the admin token. `.env` holds secrets and is never committed.
 
-```bash
-cp .env.example .env   # then set KODIKROUTER_API_KEY and ADMIN_TOKEN
-make up                # build and start Postgres + backend in the background
-```
+2. Edit `.env` and set `KODIKROUTER_API_KEY`.
+
+3. Build and start Postgres and the backend in the background:
+
+   ```bash
+   make up
+   ```
+
+4. Create a demo API key:
+
+   ```bash
+   make seed                  # use `make seed ARGS=--rotate` to replace the key
+   ```
+
+   The demo key is only shown once, when it is created, so copy it right away. If you lose it,
+   rotate it.
+
+5. Try it with the curl or `openai` SDK example that `make seed` printed.
 
 Open http://localhost:8000/docs for the API docs. Use `make logs` to follow backend logs,
 `make ps` to check container status, `make db-shell` for a psql shell, and `make down` to stop.
+
+### Run locally without Docker
+
+Requirements: Python 3.11+ with [uv](https://docs.astral.sh/uv/), Node.js with npm, and a
+Postgres server reachable at the `DATABASE_URL` in `.env`. Do steps 1 and 2 above, then:
+
+```bash
+make install                                # uv sync (backend) + npm install (frontend)
+(cd backend && uv run alembic upgrade head) # create or update the database schema
+make dev-backend                            # http://localhost:8000
+```
+
+In other terminals:
+
+```bash
+(cd backend && uv run python -m scripts.seed) # add --rotate to replace the key
+make dev-frontend                             # http://localhost:5173
+```
 
 ## Database & migrations
 

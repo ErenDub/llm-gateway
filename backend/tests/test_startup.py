@@ -61,3 +61,16 @@ async def test_unknown_catalog_provider_fails_before_building_clients(
 
     build_registry.assert_not_called()
     fake_engine.dispose.assert_awaited_once()
+
+
+def test_placeholder_admin_token_warns(
+    test_settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = test_settings.model_copy(update={"admin_token": SecretStr("change-me")})
+
+    with caplog.at_level(logging.WARNING, logger="app.main"):
+        main._check_secrets_or_fail(settings)
+
+    assert any(
+        r.levelno == logging.WARNING and "change-me" in r.getMessage() for r in caplog.records
+    )

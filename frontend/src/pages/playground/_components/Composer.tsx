@@ -5,6 +5,7 @@ import { Label } from '@/ui/primitives/label'
 import { Textarea } from '@/ui/primitives/textarea'
 
 import { SendButton } from './SendButton'
+import { StopButton } from './StopButton'
 
 interface ComposerProps {
   system: string
@@ -15,10 +16,12 @@ interface ComposerProps {
   blocker: string | null
   pending: boolean
   onSend: () => void
+  /** Set while a stream is in flight; Stop then replaces Send. */
+  onStop?: () => void
 }
 
 export function Composer(props: ComposerProps) {
-  const { system, user, blocker, onSend } = props
+  const { system, user, blocker, onSend, onStop } = props
 
   function handleSubmit(event: FormEvent): void {
     event.preventDefault()
@@ -61,9 +64,13 @@ export function Composer(props: ComposerProps) {
           </div>
           <div className="flex items-center justify-end gap-3">
             <span className="text-sm text-muted-foreground">
-              ⌘/Ctrl+Enter to send
+              {onStop ? 'Esc to stop' : '⌘/Ctrl+Enter to send'}
             </span>
-            <SendButton blocker={blocker} pending={props.pending} />
+            {onStop ? (
+              <StopButton onStop={onStop} />
+            ) : (
+              <SendButton blocker={blocker} pending={props.pending} />
+            )}
           </div>
         </form>
       </CardContent>

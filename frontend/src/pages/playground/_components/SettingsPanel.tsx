@@ -3,6 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/ui/primitives/card'
 import { ApiKeyField } from './ApiKeyField'
 import { ModelField } from './ModelField'
 import { NumberField } from './NumberField'
+import { StreamToggle } from './StreamToggle'
 import { maxTokensError, temperatureError } from '@/lib/playground/params'
 
 interface SettingsPanelProps {
@@ -12,6 +13,7 @@ interface SettingsPanelProps {
   onTemperatureChange: (value: string) => void
   maxTokens: string
   onMaxTokensChange: (value: string) => void
+  stream: Parameters<typeof StreamToggle>[0]
 }
 
 export function SettingsPanel(props: SettingsPanelProps) {
@@ -47,6 +49,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
           max={4096}
           step={1}
         />
+        <StreamToggle {...props.stream} />
       </CardContent>
     </Card>
   )

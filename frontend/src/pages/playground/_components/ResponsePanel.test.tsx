@@ -68,6 +68,7 @@ async function renderReady(): Promise<void> {
   savePlaygroundKey('gw_aB3x0123456789abcdefghij6UI')
   renderWithProviders(<PlaygroundPage />)
   await screen.findByText('Fast')
+  fireEvent.click(screen.getByRole('switch', { name: 'Stream response' }))
   type('User message', 'Hello')
 }
 

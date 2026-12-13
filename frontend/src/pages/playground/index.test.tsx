@@ -236,6 +236,7 @@ async function renderReady(client?: typeof queryClient): Promise<void> {
   savePlaygroundKey(KEY)
   renderWithProviders(<PlaygroundPage />, client)
   await screen.findByText(FAST_DESCRIPTION)
+  fireEvent.click(screen.getByRole('switch', { name: 'Stream response' }))
   type('User message', 'Hello')
 }
 

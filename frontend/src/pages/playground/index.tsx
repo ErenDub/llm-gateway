@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { flushSync } from 'react-dom'
 
-import { useCatalog, useChatCompletion } from '@/api/queries'
+import { useCatalog } from '@/api/queries'
 import { usePlaygroundKey } from '@/auth/playgroundKey'
 import { PageHeader } from '@/ui/PageHeader'
 import { buildRequest } from '@/lib/playground/buildRequest'
@@ -10,6 +10,8 @@ import { maxTokensError, temperatureError } from '@/lib/playground/params'
 import { ResponsePanel } from './_components/ResponsePanel'
 import { sendBlocker } from '@/lib/playground/sendBlocker'
 import { SettingsPanel } from './_components/SettingsPanel'
+import { StreamingResponse } from './_components/StreamingResponse'
+import { usePlaygroundChat } from './_hooks/usePlaygroundChat'
 
 const DEFAULT_ALIAS = 'fast-chat'
 
@@ -32,7 +34,8 @@ export function PlaygroundPage() {
   const [maxTokens, setMaxTokens] = useState('512')
   const [system, setSystem] = useState('')
   const [user, setUser] = useState('')
-  const chat = useChatCompletion(key)
+  const [useStream, setUseStream] = useState(true)
+  const reply = usePlaygroundChat(key)
   const [changingKey, setChangingKey] = useState(false)
 
   const blocker = sendBlocker({
@@ -41,14 +44,15 @@ export function PlaygroundPage() {
     validParams:
       !temperatureError(temperature) && !maxTokensError(maxTokens),
     userMessage: user,
-    pending: chat.isPending,
+    pending: reply.pending,
   })
 
   function send(): void {
     // The blocker rules this out; the check narrows the type.
     if (!model.selected) return
     const form = { system, user, temperature, maxTokens }
-    chat.mutate(buildRequest({ model: model.selected.name, ...form }))
+    const request = buildRequest({ model: model.selected.name, ...form })
+    reply.send(request, useStream)
   }
 
   function changeKey(): void {
@@ -74,6 +78,11 @@ export function PlaygroundPage() {
           onTemperatureChange={setTemperature}
           maxTokens={maxTokens}
           onMaxTokensChange={setMaxTokens}
+          stream={{
+            checked: useStream,
+            onChange: setUseStream,
+            disabled: reply.pending,
+          }}
         />
         <div className="flex flex-col gap-6">
           <Composer
@@ -82,10 +91,20 @@ export function PlaygroundPage() {
             user={user}
             onUserChange={setUser}
             blocker={blocker}
-            pending={chat.isPending}
+            pending={reply.pending}
             onSend={send}
+            onStop={reply.streaming ? reply.stream.stop : undefined}
           />
-          <ResponsePanel chat={chat} onChangeKey={changeKey} />
+          {reply.streamed ? (
+            <StreamingResponse
+              stream={reply.stream}
+              request={reply.streamed}
+              onRetry={reply.retryStream}
+              onChangeKey={changeKey}
+            />
+          ) : (
+            <ResponsePanel chat={reply.chat} onChangeKey={changeKey} />
+          )}
         </div>
       </div>
     </>

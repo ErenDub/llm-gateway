@@ -2,13 +2,12 @@ import { TerminalIcon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 
-import type { ChatCompletionInput } from '@/api/queries'
 import { Button } from '@/ui/primitives/button'
 import { apiBaseUrl } from '@/config'
 
-import { buildCurl } from '@/lib/playground/buildCurl'
+import { buildCurl, type CurlRequest } from '@/lib/playground/buildCurl'
 
-export function CurlButton({ request }: { request: ChatCompletionInput }) {
+export function CurlButton({ request }: { request: CurlRequest }) {
   // Set when copying fails, so the command can be copied by hand.
   const [fallback, setFallback] = useState<string | null>(null)
 

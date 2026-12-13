@@ -120,30 +120,30 @@ describe('useRequestDetail', () => {
     expect(result.current.fetchStatus).toBe('idle')
   })
 
-  it('retries a 404 once, after 500 ms', async () => {
-    const calls = countedDetail(404)
+  it('polls a 404 every 300 ms until the record exists', async () => {
+    const calls = countedDetail(404, 404, 404)
     const { result } = render(() => useRequestDetail('req-1'))
 
     await waitFor(() => expect(result.current.data).toEqual({ id: 'req-1' }), {
-      timeout: 2000,
+      timeout: 3000,
     })
-    expect(calls.times).toHaveLength(2)
+    expect(calls.times).toHaveLength(4)
     // Timers can fire a millisecond or so early.
-    expect(calls.times[1] - calls.times[0]).toBeGreaterThanOrEqual(490)
+    expect(calls.times[1] - calls.times[0]).toBeGreaterThanOrEqual(290)
   })
 
-  it('returns null, not an error, when it is still missing', async () => {
-    const calls = countedDetail(404, 404)
+  it('gives up after about 2 s with null, not an error', async () => {
+    const calls = countedDetail(...Array<number>(20).fill(404))
     const { result } = render(() => useRequestDetail('req-1'))
 
     await waitFor(() => expect(result.current.data).toBeNull(), {
-      timeout: 2000,
+      timeout: 3000,
     })
     expect(result.current.isError).toBe(false)
-    expect(calls.times).toHaveLength(2)
+    expect(calls.times).toHaveLength(7)
   })
 
-  it('surfaces other errors without the 404 retry', async () => {
+  it('surfaces other errors without polling', async () => {
     const calls = countedDetail(500)
     const { result } = render(() => useRequestDetail('req-1'))
 

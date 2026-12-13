@@ -42,6 +42,7 @@ config.py, main.py, db/, api/v1/, api/admin/, api/deps.py, schemas/, catalog/, p
 - If a `_components` component starts being used by 2+ pages, move it to `src/ui/`.
 - One component per file, PascalCase file names (e.g. `StatsCard.tsx`).
 - Page folder names use camelCase (e.g. `userProfile/`).
+- Page-only hooks go in `src/pages/<pageName>/_hooks/` (camelCase file names starting with `use`, e.g. `useStreamingChat.ts`); hooks used by 2+ pages go in `src/api/` (data) or `src/lib/` (other).
 
 ### Exceptions and non-components
 - shadcn/ui generated primitives live in `src/ui/primitives/` and keep shadcn's file names

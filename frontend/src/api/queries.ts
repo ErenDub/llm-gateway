@@ -13,7 +13,9 @@ import {
   type RequestDetail,
 } from './client'
 
-const DETAIL_RETRY_DELAY_MS = 500
+const DETAIL_POLL_MS = 300
+/** The first lookup and six more: about 2 s in all. */
+const DETAIL_LOOKUPS = 7
 
 export const queryKeys = {
   keys: ['admin', 'keys'],
@@ -113,7 +115,7 @@ export class ChatError extends ApiError {
   }
 }
 
-function gatewayHeaders(headers: Headers): ChatCompletionMeta['headers'] {
+export function gatewayHeaders(headers: Headers): ChatCompletionMeta['headers'] {
   const attempts = headers.get('X-Gateway-Attempts')
   return {
     deployment: headers.get('X-Gateway-Deployment'),
@@ -164,20 +166,27 @@ async function findRequest(
 }
 
 /**
- * The gateway may not have recorded a request that has only just finished, so a
- * missing one is looked up once more. `data` is null if it is still not there.
+ * The gateway may record a request just after its response ends, so a missing
+ * record is polled for. Null if it never appears.
  */
+async function pollRequest(
+  id: string,
+  signal: AbortSignal,
+): Promise<RequestDetail | null> {
+  for (let lookup = 1; ; lookup++) {
+    const found = await findRequest(id, signal)
+    if (found || lookup === DETAIL_LOOKUPS) return found
+    await new Promise((resolve) => setTimeout(resolve, DETAIL_POLL_MS))
+    signal.throwIfAborted()
+  }
+}
+
+/** `data` is null if there is no record. Pass null until the request is over. */
 export function useRequestDetail(requestId: string | null) {
   return useQuery({
     queryKey: queryKeys.request(requestId),
-    queryFn: async ({ signal }) => {
-      // `enabled` keeps this from running without an id.
-      const id = requestId as string
-      const found = await findRequest(id, signal)
-      if (found) return found
-      await new Promise((resolve) => setTimeout(resolve, DETAIL_RETRY_DELAY_MS))
-      return findRequest(id, signal)
-    },
+    // `enabled` keeps this from running without an id.
+    queryFn: ({ signal }) => pollRequest(requestId as string, signal),
     enabled: requestId !== null,
   })
 }

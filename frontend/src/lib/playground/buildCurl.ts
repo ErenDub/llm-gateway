@@ -1,4 +1,6 @@
-import type { ChatCompletionInput } from '@/api/queries'
+import type { ChatRequest } from '@/api/stream'
+
+export type CurlRequest = ChatRequest & { stream?: boolean }
 
 /** Single quotes stop the shell expanding anything inside. */
 function quote(text: string): string {
@@ -6,9 +8,11 @@ function quote(text: string): string {
 }
 
 /** The real key is left out: the shell fills in $KEY. */
-export function buildCurl(baseUrl: string, body: ChatCompletionInput): string {
+export function buildCurl(baseUrl: string, body: CurlRequest): string {
+  // -N stops curl buffering, so a stream is printed as it arrives.
+  const curl = body.stream ? 'curl -N' : 'curl'
   return [
-    `curl ${quote(`${baseUrl}/v1/chat/completions`)}`,
+    `${curl} ${quote(`${baseUrl}/v1/chat/completions`)}`,
     '  -H "Authorization: Bearer $KEY"',
     "  -H 'Content-Type: application/json'",
     `  -d ${quote(JSON.stringify(body))}`,

@@ -101,7 +101,7 @@ function bearerToken(options: ApiFetchOptions): string | null | undefined {
   return options.auth === 'key' ? options.apiKey : undefined
 }
 
-function buildRequest(
+export function buildRequest(
   options: ApiFetchOptions,
   token: string | null | undefined,
 ): RequestInit {
@@ -121,6 +121,14 @@ function buildRequest(
 
 // fetch and body reads reject with TypeError when the network or CORS fails.
 // Aborts are a different error and pass through unchanged.
+export function toNetworkError(error: unknown): unknown {
+  if (!(error instanceof TypeError)) return error
+  return new ApiError(
+    `Cannot reach the gateway at ${apiBaseUrl}. Is the backend running?`,
+    { status: 0 },
+  )
+}
+
 async function send(
   url: string,
   init: RequestInit,
@@ -129,11 +137,7 @@ async function send(
     const response = await fetch(url, init)
     return { response, text: await response.text() }
   } catch (error) {
-    if (!(error instanceof TypeError)) throw error
-    throw new ApiError(
-      `Cannot reach the gateway at ${apiBaseUrl}. Is the backend running?`,
-      { status: 0 },
-    )
+    throw toNetworkError(error)
   }
 }
 
@@ -145,7 +149,7 @@ function parseJson(text: string): unknown {
   }
 }
 
-function toApiError(
+export function toApiError(
   response: Response,
   text: string,
   adminTokenRejected: boolean,

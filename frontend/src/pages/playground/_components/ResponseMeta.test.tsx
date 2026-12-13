@@ -108,6 +108,7 @@ async function send(
   savePlaygroundKey(KEY)
   renderWithProviders(<PlaygroundPage />)
   await screen.findByText('Fast')
+  fireEvent.click(screen.getByRole('switch', { name: 'Stream response' }))
   fireEvent.change(screen.getByLabelText('User message'), {
     target: { value: 'Hello' },
   })
@@ -186,7 +187,7 @@ describe('ResponseMeta after a success', () => {
       await send(success, () => errorResponse(status, 'Nope.'))
 
       expect(
-        await screen.findByText(UNAVAILABLE, undefined, { timeout: 2000 }),
+        await screen.findByText(UNAVAILABLE, undefined, { timeout: 3000 }),
       ).toBeTruthy()
       expect(screen.getByText(/Served by/).textContent).toBe(
         'Served by fast-chat.qwen',

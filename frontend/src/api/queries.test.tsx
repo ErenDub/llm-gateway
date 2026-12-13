@@ -1,0 +1,153 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
+import type { ReactNode } from 'react'
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import { setAdminToken } from '@/auth/adminToken'
+import { apiBaseUrl } from '@/config'
+import { ADMIN_TOKEN, errorResponse } from '@/test/handlers'
+import { overrideHandlers } from '@/test/server'
+
+import { useCatalog, useChatCompletion, useRequestDetail } from './queries'
+
+const CHAT_URL = `${apiBaseUrl}/v1/chat/completions`
+const DETAIL_URL = `${apiBaseUrl}/admin/requests/:id`
+const ADMIN_BEARER = `Bearer ${ADMIN_TOKEN}`
+const REQUEST = {
+  model: 'fast',
+  messages: [{ role: 'user' as const, content: 'hi' }],
+}
+
+function render<T>(hook: () => T) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+  return renderHook(hook, { wrapper })
+}
+
+beforeEach(() => setAdminToken(ADMIN_TOKEN))
+
+describe('useCatalog', () => {
+  it('reads the catalog with the admin token', async () => {
+    let authorization: string | null = null
+    overrideHandlers(
+      http.get(`${apiBaseUrl}/admin/catalog`, ({ request }) => {
+        authorization = request.headers.get('Authorization')
+        return HttpResponse.json({ data: [] })
+      }),
+    )
+
+    const { result } = render(() => useCatalog())
+
+    await waitFor(() => expect(result.current.data).toEqual({ data: [] }))
+    expect(authorization).toBe(ADMIN_BEARER)
+  })
+})
+
+describe('useChatCompletion', () => {
+  it('sends the key and returns the body, headers and latency', async () => {
+    let authorization: string | null = null
+    let sent: unknown
+    overrideHandlers(
+      http.post(CHAT_URL, async ({ request }) => {
+        authorization = request.headers.get('Authorization')
+        sent = await request.json()
+        return HttpResponse.json(
+          { id: 'chatcmpl-1' },
+          {
+            headers: {
+              'X-Gateway-Deployment': 'primary',
+              'X-Gateway-Attempts': '2',
+              'X-Request-Id': 'req-1',
+            },
+          },
+        )
+      }),
+    )
+    const { result } = render(() => useChatCompletion('gw_playground'))
+
+    const completion = await act(() => result.current.mutateAsync(REQUEST))
+
+    expect(authorization).toBe('Bearer gw_playground')
+    expect(sent).toEqual(REQUEST)
+    expect(completion.body).toEqual({ id: 'chatcmpl-1' })
+    expect(completion.headers).toEqual({
+      deployment: 'primary',
+      attempts: 2,
+      requestId: 'req-1',
+    })
+    expect(completion.clientLatencyMs).toBeGreaterThanOrEqual(0)
+  })
+
+  it('reports absent headers as null', async () => {
+    overrideHandlers(http.post(CHAT_URL, () => HttpResponse.json({})))
+    const { result } = render(() => useChatCompletion('gw_playground'))
+
+    const completion = await act(() => result.current.mutateAsync(REQUEST))
+
+    expect(completion.headers).toEqual({
+      deployment: null,
+      attempts: null,
+      requestId: null,
+    })
+  })
+})
+
+describe('useRequestDetail', () => {
+  function countedDetail(...statuses: number[]) {
+    const calls = { times: [] as number[] }
+    overrideHandlers(
+      http.get(DETAIL_URL, ({ request, params }) => {
+        if (request.headers.get('Authorization') !== ADMIN_BEARER) {
+          return errorResponse(401, 'Invalid admin token.')
+        }
+        const status = statuses[calls.times.length] ?? 200
+        calls.times.push(performance.now())
+        if (status !== 200) return errorResponse(status, 'Nope.')
+        return HttpResponse.json({ id: params.id })
+      }),
+    )
+    return calls
+  }
+
+  it('does nothing without a request id', () => {
+    const { result } = render(() => useRequestDetail(null))
+
+    expect(result.current.fetchStatus).toBe('idle')
+  })
+
+  it('retries a 404 once, after 500 ms', async () => {
+    const calls = countedDetail(404)
+    const { result } = render(() => useRequestDetail('req-1'))
+
+    await waitFor(() => expect(result.current.data).toEqual({ id: 'req-1' }), {
+      timeout: 2000,
+    })
+    expect(calls.times).toHaveLength(2)
+    // Timers can fire a millisecond or so early.
+    expect(calls.times[1] - calls.times[0]).toBeGreaterThanOrEqual(490)
+  })
+
+  it('returns null, not an error, when it is still missing', async () => {
+    const calls = countedDetail(404, 404)
+    const { result } = render(() => useRequestDetail('req-1'))
+
+    await waitFor(() => expect(result.current.data).toBeNull(), {
+      timeout: 2000,
+    })
+    expect(result.current.isError).toBe(false)
+    expect(calls.times).toHaveLength(2)
+  })
+
+  it('surfaces other errors without the 404 retry', async () => {
+    const calls = countedDetail(500)
+    const { result } = render(() => useRequestDetail('req-1'))
+
+    await waitFor(() => expect(result.current.isError).toBe(true))
+    expect(calls.times).toHaveLength(1)
+  })
+})

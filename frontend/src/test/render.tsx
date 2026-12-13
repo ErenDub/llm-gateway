@@ -8,12 +8,18 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 
 import { ADMIN_TOKEN } from './handlers'
 
-/** Render as a signed-in admin, with a fresh cache that never retries. */
-export function renderWithProviders(ui: ReactElement) {
-  setAdminToken(ADMIN_TOKEN)
-  const client = new QueryClient({
+function testClient(): QueryClient {
+  return new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+}
+
+/**
+ * Render as a signed-in admin, with a fresh cache that never retries. Pass the
+ * app's client to test what its global error handling does.
+ */
+export function renderWithProviders(ui: ReactElement, client = testClient()) {
+  setAdminToken(ADMIN_TOKEN)
 
   function Providers({ children }: { children: ReactNode }) {
     return (

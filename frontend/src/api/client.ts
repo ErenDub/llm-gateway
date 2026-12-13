@@ -18,6 +18,26 @@ export type UsageResponse = Schema<'UsageResponse'>
 export type ProviderStats = Schema<'ProviderStats'>
 export type RequestList = Schema<'RequestList'>
 export type RequestDetail = Schema<'RequestDetail'>
+export type ChatCompletionRequest = Schema<'ChatCompletionRequest'>
+
+/**
+ * The parts of a non-streaming completion the console reads. Written by hand:
+ * the gateway relays the upstream body, so schema.d.ts types it as `unknown`.
+ */
+export interface ChatCompletion {
+  id: string
+  model: string
+  choices: {
+    index: number
+    message: { role: string; content: string | null }
+    finish_reason: string | null
+  }[]
+  usage?: {
+    prompt_tokens: number
+    completion_tokens: number
+    total_tokens: number
+  }
+}
 
 interface ApiErrorBody {
   message: string
@@ -32,6 +52,7 @@ interface ApiErrorDetails {
   code?: string | null
   param?: string | null
   requestId?: string | null
+  headers?: Headers
   adminTokenRejected?: boolean
 }
 
@@ -41,6 +62,8 @@ export class ApiError extends Error {
   code?: string | null
   param?: string | null
   requestId?: string | null
+  /** Absent when there was no response. */
+  headers?: Headers
   /** The saved admin token was sent and got a 401. */
   adminTokenRejected: boolean
 
@@ -52,6 +75,7 @@ export class ApiError extends Error {
     this.code = details.code
     this.param = details.param
     this.requestId = details.requestId
+    this.headers = details.headers
     this.adminTokenRejected = details.adminTokenRejected ?? false
   }
 }
@@ -140,6 +164,7 @@ function toApiError(
       code: error?.code,
       param: error?.param,
       requestId: response.headers.get('X-Request-Id'),
+      headers: response.headers,
       adminTokenRejected,
     },
   )
@@ -152,6 +177,7 @@ function parseData(response: Response, text: string): unknown {
   throw new ApiError('The gateway returned a response that is not valid JSON.', {
     status: response.status,
     requestId: response.headers.get('X-Request-Id'),
+    headers: response.headers,
   })
 }
 

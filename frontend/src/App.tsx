@@ -1,9 +1,22 @@
+import { Navigate, Route, Routes } from 'react-router'
+
+import { AppLayout } from '@/components/AppLayout'
+import { KeysPage } from '@/pages/KeysPage'
+import { NotFoundPage } from '@/pages/NotFoundPage'
+import { PlaygroundPage } from '@/pages/PlaygroundPage'
+import { UsagePage } from '@/pages/UsagePage'
+
 function App() {
   return (
-    <main style={{ padding: '2rem' }}>
-      <h1>LLM Gateway Console</h1>
-      <p>API keys · Playground · Usage — coming soon.</p>
-    </main>
+    <Routes>
+      <Route element={<AppLayout />}>
+        <Route index element={<Navigate to="/playground" replace />} />
+        <Route path="keys" element={<KeysPage />} />
+        <Route path="playground" element={<PlaygroundPage />} />
+        <Route path="usage" element={<UsagePage />} />
+        <Route path="*" element={<NotFoundPage />} />
+      </Route>
+    </Routes>
   )
 }
 

@@ -133,11 +133,68 @@ TBD
 
 ## Known limitations & next steps
 
-TBD
+- **SDK retries stack on gateway fallback.** The `openai` SDK retries 429 and 5xx responses by
+  default (`max_retries=2`), and each retry runs the gateway's whole fallback chain again. With
+  three deployments, one call can become up to nine upstream attempts, recorded as three
+  requests. Pass `max_retries=0` to the client to leave retrying to the gateway.
 
 ## Usage examples
 
-TBD
+The gateway speaks the OpenAI API, so existing clients change only the base URL and the API key.
+The examples expect the backend on port 8000 and a gateway key in `$KEY` (from `make seed`, or
+`source scripts/dev-env.sh`).
+
+### curl
+
+```bash
+curl http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "fast-chat", "messages": [{"role": "user", "content": "Hello!"}]}'
+```
+
+Streaming (`-N` stops curl from buffering the events):
+
+```bash
+curl -N http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "fast-chat", "stream": true, "stream_options": {"include_usage": true},
+       "messages": [{"role": "user", "content": "Hello!"}]}'
+```
+
+### openai Python SDK
+
+```python
+import os
+
+from openai import OpenAI
+
+# Only base_url and api_key differ from calling OpenAI directly.
+client = OpenAI(base_url="http://localhost:8000/v1", api_key=os.environ["KEY"])
+messages = [{"role": "user", "content": "Hello!"}]
+
+# Non-streaming
+reply = client.chat.completions.create(model="fast-chat", messages=messages)
+print(reply.choices[0].message.content)
+
+# Streaming
+stream = client.chat.completions.create(model="fast-chat", messages=messages, stream=True)
+for chunk in stream:
+    if chunk.choices and chunk.choices[0].delta.content:
+        print(chunk.choices[0].delta.content, end="", flush=True)
+print()
+```
+
+### Live SDK check
+
+With the gateway running, this runs the SDK against it (models, chat, streaming, unknown model).
+It makes real, billed upstream calls:
+
+```bash
+source scripts/dev-env.sh   # exports KEY; or: make sdk-smoke KEY=<gateway key>
+make sdk-smoke
+```
 
 ## How I used AI tools
 

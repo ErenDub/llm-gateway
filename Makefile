@@ -1,4 +1,4 @@
-.PHONY: setup seed install dev-backend dev-frontend test lint up down logs ps db-shell migrate migration db-reset
+.PHONY: setup seed install dev-backend dev-frontend test lint up down logs ps db-shell migrate migration db-reset sdk-smoke
 
 setup:
 	python3 scripts/init_env.py
@@ -16,6 +16,11 @@ dev-frontend:
 test:
 	docker compose up -d --wait db
 	cd backend && uv run pytest
+
+# Live check against a RUNNING gateway (real, billed upstream calls; not part of `make test`).
+# Run `source scripts/dev-env.sh` first, or pass KEY=... . GATEWAY_URL overrides the address.
+sdk-smoke:
+	@cd backend && GATEWAY_KEY="$(KEY)" uv run python -m scripts.sdk_smoke
 
 lint:
 	cd backend && uv run ruff check .

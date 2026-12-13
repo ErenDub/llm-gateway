@@ -9,6 +9,8 @@ import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import httpx
+import openai
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
@@ -165,3 +167,26 @@ def create_api_key(db_session: AsyncSession, test_settings: Settings) -> CreateA
         return await create_key(db_session, name, pepper)
 
     return _create
+
+
+@pytest_asyncio.fixture
+async def api_key(create_api_key: CreateApiKey) -> str:
+    """Plain text of a freshly persisted API key."""
+    _, plain = await create_api_key()
+    return plain
+
+
+@pytest_asyncio.fixture
+async def sdk(app: FastAPI, api_key: str) -> AsyncIterator[openai.AsyncOpenAI]:
+    """Official OpenAI SDK client talking to the app in-process."""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http_client:
+        # max_retries=0: the SDK retries 429/5xx itself by default, which would hide
+        # what the gateway actually returned (and repeat the request against it).
+        yield openai.AsyncOpenAI(
+            base_url="http://test/v1",
+            api_key=api_key,
+            max_retries=0,
+            # openai is typed for httpx2 but accepts an httpx client at runtime.
+            http_client=http_client,  # type: ignore[arg-type]
+        )

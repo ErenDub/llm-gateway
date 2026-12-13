@@ -18,7 +18,7 @@ Outcome: TypeAlias = httpx.Response | httpx.RequestError | type[httpx.RequestErr
 
 
 def ok_response(
-    content: str = "hi", prompt_tokens: int = 10, completion_tokens: int = 5
+    content: str | None = "hi", prompt_tokens: int = 10, completion_tokens: int = 5
 ) -> httpx.Response:
     """A successful OpenAI chat completion with usage."""
     body: dict[str, Any] = {

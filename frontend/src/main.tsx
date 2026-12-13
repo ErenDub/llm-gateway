@@ -6,8 +6,8 @@ import { BrowserRouter } from 'react-router'
 
 import { queryClient } from '@/api/queryClient'
 import { AdminGate } from '@/auth/AdminGate'
-import { Toaster } from '@/components/ui/sonner'
-import { TooltipProvider } from '@/components/ui/tooltip'
+import { Toaster } from '@/ui/primitives/sonner'
+import { TooltipProvider } from '@/ui/primitives/tooltip'
 
 import './index.css'
 import App from './App.tsx'

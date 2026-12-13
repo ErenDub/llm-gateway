@@ -1,10 +1,10 @@
 import { Navigate, Route, Routes } from 'react-router'
 
-import { AppLayout } from '@/components/AppLayout'
-import { KeysPage } from '@/pages/KeysPage'
-import { NotFoundPage } from '@/pages/NotFoundPage'
-import { PlaygroundPage } from '@/pages/PlaygroundPage'
-import { UsagePage } from '@/pages/UsagePage'
+import { AppLayout } from '@/ui/AppLayout'
+import { KeysPage } from '@/pages/keys'
+import { NotFoundPage } from '@/pages/notFound'
+import { PlaygroundPage } from '@/pages/playground'
+import { UsagePage } from '@/pages/usage'
 
 function App() {
   return (

@@ -4,7 +4,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 
 import { setAdminToken } from '@/auth/adminToken'
-import { TooltipProvider } from '@/components/ui/tooltip'
+import { TooltipProvider } from '@/ui/primitives/tooltip'
 
 import { ADMIN_TOKEN } from './handlers'
 

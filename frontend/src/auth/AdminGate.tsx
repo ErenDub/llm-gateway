@@ -2,10 +2,10 @@ import { Loader2Icon } from 'lucide-react'
 import { type FormEvent, type ReactNode, useState } from 'react'
 
 import { ApiError, apiFetch, type CatalogOut } from '@/api/client'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { Button } from '@/ui/primitives/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/ui/primitives/card'
+import { Input } from '@/ui/primitives/input'
+import { Label } from '@/ui/primitives/label'
 
 import { setAdminToken, useAdminToken, useAdminTokenRejected } from './adminToken'
 

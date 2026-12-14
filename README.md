@@ -24,7 +24,9 @@ a gateway alias such as `fast-chat` as the `model`.
 
 ## Quick start
 
-Requirements: Docker with Compose v2, `make` and Python 3.9+ (`python3`).
+Requirements: Docker with Compose v2 (for `make up`), `make` and Python 3.9+ (`python3`).
+`make install`, `make test` and development mode also need [uv](https://docs.astral.sh/uv/) and
+Node.js 22 (the version the Docker build uses).
 
 1. Create `.env`:
 
@@ -443,7 +445,8 @@ Postgres schema is managed with Alembic (`backend/alembic/`). The database URL i
 - `make migration m="add foo"` autogenerates a new revision from the SQLAlchemy models (runs
   locally, so Postgres must be reachable at the `DATABASE_URL` in `.env`). Review it before
   committing.
-- `make db-reset` drops the Postgres volume and starts a fresh, empty `db` service.
+- `make db-reset` stops the whole stack, deletes the database volume and starts only an empty
+  `db`. Run `make up` afterwards.
 
 ## Key decisions & trade-offs
 
@@ -483,8 +486,9 @@ Postgres schema is managed with Alembic (`backend/alembic/`). The database URL i
 
 6. **Usage is always requested upstream.** `include_usage` is forced on every stream.
    - *Why:* cost is computed from the raw upstream chunk, but usage is forwarded only if the client
-     asked. KodikRouter can send usage on a chunk that also has choices, so the gateway removes
-     just the `usage` field and keeps the chunk.
+     asked. KodikRouter can send usage on a chunk that also has choices. If the client asked for
+     usage, it is sent as a separate chunk with empty `choices`, matching OpenAI's stream format;
+     if not, usage is removed and the chunk's choices are kept.
    - *Trade-off:* a stream that ends before usage arrives is recorded with 0 tokens and 0 cost.
 
 7. **Responses are rebuilt from an allowlist.** Upstream-only fields such as `provider`,
@@ -587,8 +591,8 @@ use a separate `gateway_test` database. Tests never call the real API: respx moc
 
 | Suite    | Tests                 |
 | -------- | --------------------- |
-| Backend  | 442                   |
-| Frontend | 338, in 27 test files |
+| Backend  | 450                   |
+| Frontend | 340, in 27 test files |
 
 Covered:
 
@@ -699,10 +703,11 @@ Deliverables:
   attempt. Silent upstreams can cost about the number of deployments × that timeout (3 × 60 s), and
   an upstream that keeps trickling bytes has no limit.
 - **A client disconnect only partly stops the work.**
-  - During a stream, the gateway closes the upstream connection and records the request as
-    cancelled, normally with 0 tokens and 0 cost because usage had not arrived.
-  - Before the first chunk, the disconnect is noticed only once that chunk arrives.
-  - A non-streaming call runs to completion and is recorded as a normal request, with its cost.
+  - A streaming request cancelled mid-stream closes the upstream connection and is recorded as
+    cancelled, with 0 tokens and 0 cost (no partial usage yet).
+  - A disconnect before the first chunk is recorded once the first chunk arrives.
+  - A non-streaming request runs to completion when the client disconnects and is recorded with
+    full tokens and cost.
   - Whether KodikRouter stops generating or billing when the connection closes is not verified.
 - **Mid-stream upstream errors are silent.** The stream ends with `[DONE]` and is recorded as
   `stream_interrupted`, but no error event is sent to the client yet.

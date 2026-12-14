@@ -8,7 +8,7 @@ interface ModelFilterProps {
 }
 
 export function ModelFilter({ value, onChange }: ModelFilterProps) {
-  const { data, isPending } = useCatalog()
+  const { data, error, isPending, refetch } = useCatalog()
   const options = (data?.data ?? []).map(({ name }) => ({
     value: name,
     label: name,
@@ -23,6 +23,12 @@ export function ModelFilter({ value, onChange }: ModelFilterProps) {
       // A logged alias may have left the catalog; its name still says what it is.
       missingLabel={value ?? ''}
       loading={isPending}
+      // A failed background refetch keeps the list that is already loaded.
+      loadError={
+        error && !data
+          ? { message: "Couldn't load models", onRetry: () => void refetch() }
+          : undefined
+      }
       onChange={onChange}
     />
   )

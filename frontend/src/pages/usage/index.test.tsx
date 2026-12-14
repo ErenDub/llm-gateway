@@ -17,8 +17,10 @@ import { stubChartSize } from '@/test/chartSize'
 import {
   apiKey,
   CATALOG,
+  CATALOG_URL,
   errorResponse,
   gateway,
+  KEYS_URL,
   PROVIDERS_URL,
   REQUEST_ID,
   REQUEST_URL,
@@ -473,6 +475,83 @@ describe('UsagePage request filters', () => {
     expect(search()).toBe('')
     await shown(SEVEN_DAYS)
   })
+})
+
+describe('UsagePage filter lists that fail to load', () => {
+  // jsdom lacks what Radix uses to place the select list.
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    )
+    gateway.keys = [apiKey({ name: 'billing', prefix: 'gw_abc' })]
+    overrideHandlers(
+      http.get(REQUESTS_URL, () =>
+        HttpResponse.json({
+          data: [requestItem({ alias: 'fast-chat' })],
+          total: 1,
+          limit: 25,
+          offset: 0,
+        }),
+      ),
+    )
+  })
+
+  const recent = () =>
+    within(screen.getByRole('region', { name: 'Recent requests' }))
+  const select = (name: string) =>
+    recent().getByRole<HTMLButtonElement>('combobox', { name })
+
+  function options(name: string) {
+    fireEvent.keyDown(select(name), { key: 'ArrowDown' })
+    const found = screen.getAllByRole('option')
+    const labels = found.map((option) => option.textContent)
+    fireEvent.keyDown(found[0], { key: 'Escape' })
+    return labels
+  }
+
+  it.each([
+    {
+      name: 'Key',
+      url: KEYS_URL,
+      message: "Couldn't load keys",
+      all: 'All keys',
+      loaded: ['All keys', 'billing · gw_abc'],
+    },
+    {
+      name: 'Model',
+      url: CATALOG_URL,
+      message: "Couldn't load models",
+      all: 'All models',
+      loaded: ['All models', 'smart-chat', 'fast-chat'],
+    },
+  ])(
+    'says so under the $name select, keeps the table and can retry',
+    async ({ name, url, message, all, loaded }) => {
+      overrideHandlers(
+        http.get(url, () => errorResponse(500, 'Boom.'), { once: true }),
+      )
+      renderPage()
+
+      const alert = await recent().findByRole('alert')
+      expect(alert.textContent).toContain(message)
+      expect(await recent().findByText('Showing 1–1 of 1')).toBeTruthy()
+      expect(select(name).disabled).toBe(false)
+      expect(select(name).textContent).toBe(all)
+      expect(options(name)).toEqual([all])
+
+      fireEvent.click(within(alert).getByRole('button', { name: /^Retry/ }))
+
+      await waitFor(() => expect(recent().queryByRole('alert')).toBeNull())
+      await waitFor(() => expect(select(name).disabled).toBe(false))
+      expect(options(name)).toEqual(loaded)
+    },
+  )
 })
 
 describe('UsagePage recent requests', () => {

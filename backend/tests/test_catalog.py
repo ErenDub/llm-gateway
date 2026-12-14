@@ -163,6 +163,49 @@ def test_invalid_yaml_rejected(tmp_path: Path) -> None:
     assert str(path) in message
 
 
+# --- duplicate keys ---
+
+
+DEPLOYMENT_LINES = """\
+      - name: {name}
+        provider: kodikrouter
+        model_id: vendor-a/model-1
+        input_price_per_1m: "1.00"
+        output_price_per_1m: "2.00"
+"""
+
+
+def _write_text(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "catalog.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _alias_block(alias: str, deployment: str) -> str:
+    return f"  {alias}:\n    deployments:\n{DEPLOYMENT_LINES.format(name=deployment)}"
+
+
+def test_duplicate_alias_block_rejected_with_line(tmp_path: Path) -> None:
+    blocks = _alias_block("fast-chat", "one") + _alias_block("fast-chat", "two")
+    path = _write_text(tmp_path, "models:\n" + blocks)
+    message = _load_error(path)
+    assert "duplicate key 'fast-chat' at line 9" in message
+    assert str(path) in message
+
+
+def test_duplicate_deployment_field_rejected_with_line(tmp_path: Path) -> None:
+    block = _alias_block("alias", "dep") + "        model_id: vendor-b/model-2\n"
+    path = _write_text(tmp_path, "models:\n" + block)
+    assert "duplicate key 'model_id' at line 9" in _load_error(path)
+
+
+def test_merge_key_override_is_not_a_duplicate(tmp_path: Path) -> None:
+    block = _alias_block("alias", "dep").replace("- name", "- &base\n        name")
+    merged = "      - <<: *base\n        name: other\n"
+    loaded = load_catalog(_write_text(tmp_path, "models:\n" + block + merged))
+    assert [d.name for d in loaded.deployments("alias")] == ["dep", "other"]
+
+
 # --- real catalog ---
 
 

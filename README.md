@@ -1,9 +1,26 @@
 # LLM Gateway & Usage Console
 
-A FastAPI gateway that exposes an OpenAI-compatible `POST /v1/chat/completions` API on top of
-KodikRouter, so the official `openai` SDK works by changing only `base_url` and `api_key`. The
-gateway handles fallback across deployments itself, tracks usage and cost per API key, and comes
-with a React + TypeScript console for managing keys, trying prompts and viewing usage.
+An OpenAI-compatible gateway (FastAPI) in front of KodikRouter, with fallback across model
+deployments done by the gateway itself. It tracks usage and `Decimal` cost per API key, supports
+streaming and fault injection, and comes with a React + TypeScript console (API keys, playground,
+usage dashboard). The official `openai` SDK works by changing only `base_url` and `api_key`, with
+a gateway alias such as `fast-chat` as the `model`.
+
+## Table of contents
+
+- [Quick start](#quick-start)
+- [Services & URLs](#services--urls)
+- [Usage examples](#usage-examples)
+- [Demo: watch fallback happen](#demo-watch-fallback-happen)
+- [Architecture](#architecture)
+- [Key decisions & trade-offs](#key-decisions--trade-offs)
+- [Notable libraries](#notable-libraries)
+- [Testing](#testing)
+- [API reference](#api-reference)
+- [What's done / what's not](#whats-done--whats-not)
+- [Known limitations](#known-limitations)
+- [Next steps](#next-steps)
+- [How I used AI tools](#how-i-used-ai-tools)
 
 ## Quick start
 
@@ -39,21 +56,6 @@ Requirements: Docker with Compose v2, `make` and Python 3.9+ (`python3`).
    also in `.env`). To call the API directly, use the curl or `openai` SDK example that
    `make seed` printed.
 
-Open http://localhost:8000/docs for the API docs. Use `make logs` to follow backend and console
-logs, `make ps` to check container status, `make db-shell` for a psql shell, and `make down` to
-stop.
-
-### Services
-
-| Service  | Address               | What it is                                                                                   |
-| -------- | --------------------- | -------------------------------------------------------------------------------------------- |
-| Console  | http://localhost:5173 | nginx serving the React build and proxying `/v1`, `/admin` and `/healthz` to the backend     |
-| API      | http://localhost:8000 | The FastAPI gateway                                                                          |
-| Postgres | localhost:5432        | Database                                                                                     |
-
-nginx proxies the API so that the console and API share one origin (no CORS), with response
-buffering off so that streamed (SSE) tokens reach the browser as they arrive.
-
 ### Development mode
 
 Run the backend and the Vite dev server on your machine, with reload on changes.
@@ -83,85 +85,20 @@ In other terminals:
 make dev-frontend                             # http://localhost:5173
 ```
 
-## Database & migrations
+## Services & URLs
 
-Postgres schema is managed with Alembic (`backend/alembic/`). The database URL is read from
-`DATABASE_URL` via the app settings, never from `alembic.ini`.
+| Service  | Address                    | What it is                                                                               |
+| -------- | -------------------------- | ---------------------------------------------------------------------------------------- |
+| Console  | http://localhost:5173      | nginx serving the React build and proxying `/v1`, `/admin` and `/healthz` to the backend |
+| API      | http://localhost:8000      | The FastAPI gateway                                                                      |
+| API docs | http://localhost:8000/docs | Interactive API docs (Swagger UI)                                                        |
+| Postgres | localhost:5432             | Database                                                                                 |
 
-- The backend container runs `alembic upgrade head` on start (`backend/scripts/start.sh`), so
-  `make up` always boots on the latest schema.
-- `make migrate` applies migrations inside the running backend container.
-- `make migration m="add foo"` autogenerates a new revision from the SQLAlchemy models (runs
-  locally, so Postgres must be reachable at the `DATABASE_URL` in `.env`). Review it before
-  committing.
-- `make db-reset` drops the Postgres volume and starts a fresh, empty `db` service.
+nginx proxies the API so that the console and API share one origin (no CORS), with response
+buffering off so that streamed (SSE) tokens reach the browser as they arrive.
 
-## Model catalog
-
-The models clients can request live in `backend/catalog.yaml` (path set by `CATALOG_PATH`,
-relative to `backend/`). It is loaded and validated at startup; if it is invalid, the app refuses
-to start. Each key under `models` is a public alias that clients send as `model`:
-
-```yaml
-models:
-  fast-chat:
-    description: "Cheap and fast chat for everyday use"
-    deployments:
-      - name: fast-chat.qwen-flash      # unique across the whole catalog
-        provider: kodikrouter
-        model_id: qwen/qwen3.5-flash-02-23
-        input_price_per_1m: "0.065"     # USD per 1M tokens, quoted
-        output_price_per_1m: "0.26"
-```
-
-Deployment order is fallback order: the first deployment is primary, the rest are tried in turn.
-
-| Alias           | Vendors, in fallback order       |
-| --------------- | -------------------------------- |
-| `smart-chat`    | Anthropic → OpenAI → Google      |
-| `fast-chat`     | Qwen → NVIDIA → Google           |
-| `balanced-chat` | Mistral → xAI → DeepSeek         |
-
-Use `fast-chat` for development; it costs fractions of a cent per request.
-
-Prices are quoted strings, parsed as `Decimal`. They were copied from KodikRouter's
-`GET /v1/catalog/models` on 2026-12-10 and are estimates; automatic price sync is a planned extra.
-
-Validation rules:
-
-- Alias and deployment names match `^[a-z0-9][a-z0-9._-]*$`; deployment names are unique.
-- Every alias has at least one deployment.
-- Prices must be quoted, non-negative and finite (`3.00` or `3` unquoted is rejected).
-- `kodikrouter/auto` is rejected: fallback is done by the gateway.
-- `model_id`s starting with `~` (moving aliases) or ending in `:batch` (batch-only) are rejected.
-
-## Tests
-
-```bash
-make test
-```
-
-`make test` starts Postgres automatically (only the `db` container); tests use a separate
-`gateway_test` database and never call the real API (upstream calls are mocked with respx).
-
-## Architecture
-
-TBD
-
-## Key decisions & trade-offs
-
-TBD
-
-## Done / not done
-
-TBD
-
-## Known limitations & next steps
-
-- **SDK retries stack on gateway fallback.** The `openai` SDK retries 429 and 5xx responses by
-  default (`max_retries=2`), and each retry runs the gateway's whole fallback chain again. With
-  three deployments, one call can become up to nine upstream attempts, recorded as three
-  requests. Pass `max_retries=0` to the client to leave retrying to the gateway.
+Use `make logs` to follow backend and console logs, `make ps` to check container status,
+`make db-shell` for a psql shell, and `make down` to stop.
 
 ## Usage examples
 
@@ -221,6 +158,616 @@ source scripts/dev-env.sh   # exports KEY; or: make sdk-smoke KEY=<gateway key>
 make sdk-smoke
 ```
 
+## Demo: watch fallback happen
+
+About two minutes. Break `fast-chat`'s deployments one by one with injected faults and watch the
+gateway move down the chain: `fast-chat.gemma` → `fast-chat.qwen-flash` → `fast-chat.nemotron`.
+
+You need the stack from the [Quick start](#quick-start) running (`make up`), with a real
+`KODIKROUTER_API_KEY`: successful requests are real, billed calls (fractions of a cent). Run the
+commands from inside the repo, in one bash or zsh terminal.
+
+Faults live in the backend's memory, so keep only one backend on port 8000: don't leave
+`make dev-backend` running next to the container.
+
+### 1. Get the tokens
+
+```bash
+source scripts/dev-env.sh
+```
+
+This exports `ADMIN` (the `ADMIN_TOKEN` from `.env`) and `KEY` (a fresh gateway key named
+`dev-shell`, created through `POST /admin/keys`).
+
+Then define a helper that sends the same `fast-chat` request every time and prints only the
+status line, the gateway headers and any error body:
+
+```bash
+ask() {
+  curl -si http://localhost:8000/v1/chat/completions \
+    -H "Authorization: Bearer $KEY" \
+    -H "Content-Type: application/json" \
+    -d '{"model": "fast-chat", "max_tokens": 30, "messages": [{"role": "user", "content": "Hello!"}]}' \
+    | grep -iE '^(HTTP/|x-gateway-|\{"error")'
+}
+```
+
+### 2. A normal request
+
+```bash
+ask
+```
+
+The primary deployment answers on the first try:
+
+```text
+HTTP/1.1 200 OK
+x-gateway-deployment: fast-chat.gemma
+x-gateway-attempts: 1
+```
+
+(HTTP header names are case-insensitive: these are `X-Gateway-Deployment` and
+`X-Gateway-Attempts`. If a real upstream failure happens during the demo, you will see one more
+attempt than shown here.)
+
+### 3. Break the primary with a 503
+
+```bash
+curl -s -X PUT http://localhost:8000/admin/faults/fast-chat.gemma \
+  -H "Authorization: Bearer $ADMIN" \
+  -H "Content-Type: application/json" \
+  -d '{"status_code": 503}'; echo
+ask
+```
+
+503 is retryable, so the next deployment serves the request and the client still gets a 200:
+
+```text
+HTTP/1.1 200 OK
+x-gateway-deployment: fast-chat.qwen-flash
+x-gateway-attempts: 2
+```
+
+### 4. Make the fallback time out too
+
+```bash
+curl -s -X PUT http://localhost:8000/admin/faults/fast-chat.qwen-flash \
+  -H "Authorization: Bearer $ADMIN" \
+  -H "Content-Type: application/json" \
+  -d '{"timeout": true}'; echo
+ask
+```
+
+```text
+HTTP/1.1 200 OK
+x-gateway-deployment: fast-chat.nemotron
+x-gateway-attempts: 3
+```
+
+An injected timeout fails at once, so you don't wait out `UPSTREAM_READ_TIMEOUT`.
+
+### 5. A 400 is never retried
+
+Replace the primary's fault with a 400:
+
+```bash
+curl -s -X PUT http://localhost:8000/admin/faults/fast-chat.gemma \
+  -H "Authorization: Bearer $ADMIN" \
+  -H "Content-Type: application/json" \
+  -d '{"status_code": 400}'; echo
+ask
+```
+
+A 400 means the request itself is bad, so there is no fallback. The client gets the error after
+one attempt, and no `X-Gateway-Deployment` header because nothing served it:
+
+```text
+HTTP/1.1 400 Bad Request
+x-gateway-attempts: 1
+{"error":{"message":"injected: status 400","type":"invalid_request_error","param":null,"code":null}}
+```
+
+### 6. Remove all faults
+
+```bash
+curl -s -X DELETE http://localhost:8000/admin/faults -H "Authorization: Bearer $ADMIN"
+curl -s http://localhost:8000/admin/faults -H "Authorization: Bearer $ADMIN"; echo
+```
+
+The delete prints nothing (204), and the list is now `{"data":[]}`.
+
+### 7. See it in the console
+
+Open http://localhost:5173 and log in with the admin token (`echo $ADMIN`).
+
+- **Usage → Recent requests:** the four requests above are listed under the key `dev-shell`, with
+  their **Served by**, **Status** and **Attempts**. Click a row to see each attempt's deployment,
+  model ID, status and latency. Injected failures carry an **Injected** badge.
+- **Usage → Error rate per provider:** counts every upstream attempt, including fallback tries.
+  Switch between **By vendor** and **By deployment**, and turn **Include injected faults** off to
+  see real upstream failures only.
+- **Playground:** to watch a fallback live, set the 503 fault from step 3 again, paste your key
+  (`echo $KEY`), keep the model on `fast-chat` and send a message. The panel under the reply shows
+  **Served by** `fast-chat.qwen-flash`, **2 attempts** and "fell back after 1 failure"; expand
+  **Attempts** for the list. Then repeat step 6 to remove the fault.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    subgraph Clients
+        SDK[openai SDK]
+        CURL[curl]
+        UI[React console]
+    end
+    UI --> NGINX[nginx]
+
+    subgraph App[FastAPI app]
+        RID[Request-ID middleware] --> AUTH["Auth: API key or admin token"]
+        AUTH --> V1["/v1 endpoints"]
+        AUTH --> ADMIN["/admin endpoints"]
+        V1 --> SVC[Services]
+        SVC --> ROUTER["Router: catalog order, fault check, retry rules"]
+        ROUTER --> IFACE[Provider interface]
+        IFACE --> PROV["OpenAICompatibleProvider (httpx)"]
+    end
+
+    SDK --> RID
+    CURL --> RID
+    NGINX -->|/v1 and /admin| RID
+    PROV --> KODIK[KodikRouter]
+
+    CATALOG[("catalog.yaml")] -.->|read at startup| ROUTER
+    AUTH -.->|key lookup| DB[("Postgres: api_keys, requests, request_attempts")]
+    SVC -->|write usage| DB
+    ADMIN -->|keys and usage queries| DB
+```
+
+### Lifecycle of a request
+
+A non-streaming `POST /v1/chat/completions`:
+
+1. The middleware assigns a request ID, returned as `X-Request-Id`.
+2. The Bearer key is hashed (HMAC-SHA256 with `KEY_PEPPER`) and matched against active keys.
+3. The body is validated. Only the supported fields are sent upstream (messages are passed
+   through as sent).
+4. The router looks up the alias in the catalog (unknown alias: 404 `model_not_found`).
+5. For each deployment, in catalog order: apply any injected fault, then call the provider.
+6. On a timeout, connection error, 429, 502, 503 or 504, try the next deployment. Any other
+   error stops at once.
+7. The request and one row per attempt are written in one commit, with `Decimal` cost from the
+   serving deployment's prices. A failed write is logged and does not fail the request.
+8. The reply is returned with `model` set back to the alias, plus `X-Gateway-Deployment` and
+   `X-Gateway-Attempts`.
+
+Requests rejected at step 2 or 3 are not recorded in usage.
+
+### What changes for streaming
+
+- **Peek before committing.** The router opens the upstream stream and reads the first chunk. A
+  retryable failure up to that point falls back as above.
+- **Headers come after.** `X-Gateway-Deployment` and `X-Gateway-Attempts` are sent once a
+  deployment has produced that chunk.
+- **No fallback after that.** If the stream breaks later, it ends early with `[DONE]` and is
+  recorded as `stream_interrupted`.
+- **Usage is recorded in the generator's `finally`**, after the upstream is closed, so it also
+  happens when the client disconnects. The gateway always asks upstream for usage, and passes it
+  on only if the client set `stream_options.include_usage`.
+
+### Project structure
+
+```text
+backend/app/
+├── main.py        app factory and startup (config.py, middleware.py sit beside it)
+├── api/           HTTP layer: auth dependencies, OpenAI-format errors
+│   ├── v1/        chat completions and models
+│   └── admin/     keys, catalog, faults, usage
+├── services/      chat, streaming relay, API keys, fault config, seed
+├── routing/       fallback router and fault injector
+├── providers/     provider interface, OpenAI-compatible client, SSE parsing
+├── catalog/       loads and validates catalog.yaml
+├── billing/       Decimal cost calculation
+├── usage/         records requests; usage queries
+├── security/      key generation and hashing
+├── schemas/       Pydantic request and response models
+└── db/            SQLAlchemy models and sessions
+
+frontend/src/
+├── pages/
+│   ├── keys/        create, list and revoke keys (_components/)
+│   ├── playground/  send prompts (_components/, _hooks/)
+│   ├── usage/       stats, chart, request log (_components/, _hooks/)
+│   └── notFound/    404 page
+├── ui/              components shared by pages (primitives/ is shadcn/ui)
+├── api/             API client, queries, generated types
+├── auth/            admin token gate and playground key
+├── lib/             formatting, dates, SSE parsing, playground helpers
+└── test/            MSW handlers and render helpers
+```
+
+### Data model
+
+| Table              | One row per        | Key columns                                                                                                                         |
+| ------------------ | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `api_keys`         | gateway key        | `name`, `key_prefix`, `key_hash` (unique), `last_used_at`, `revoked_at`                                                             |
+| `requests`         | recorded request   | `id` (the request ID), `api_key_id`, `alias`, `final_deployment`, `status_code`, `input_tokens`, `output_tokens`, `cost`, `latency_ms`, `ttft_ms` |
+| `request_attempts` | upstream attempt   | `request_id`, `attempt_no`, `deployment`, `model_id`, `status_code`, `error`, `latency_ms`                                          |
+
+### Model catalog
+
+The models clients can request live in `backend/catalog.yaml` (path set by `CATALOG_PATH`,
+relative to `backend/`). It is loaded and validated at startup; if it is invalid, the app refuses
+to start. Each key under `models` is a public alias that clients send as `model`:
+
+```yaml
+models:
+  fast-chat:
+    description: "Cheap and fast chat for everyday use"
+    deployments:
+      - name: fast-chat.gemma           # unique across the whole catalog
+        provider: kodikrouter
+        model_id: google/gemma-3-27b-it
+        input_price_per_1m: "0.08"      # USD per 1M tokens, quoted
+        output_price_per_1m: "0.45"
+```
+
+Deployment order is fallback order: the first deployment is primary, the rest are tried in turn.
+
+| Alias           | Vendors, in fallback order       |
+| --------------- | -------------------------------- |
+| `smart-chat`    | Anthropic → OpenAI → Google      |
+| `fast-chat`     | Google → Qwen → NVIDIA           |
+| `balanced-chat` | Mistral → xAI → DeepSeek         |
+
+Use `fast-chat` for development; it costs fractions of a cent per request.
+
+Prices are quoted strings, parsed as `Decimal`. They were copied from KodikRouter's
+`GET /v1/catalog/models` on 2026-12-10 and are estimates; automatic price sync is a planned extra.
+
+Validation rules:
+
+- Alias and deployment names match `^[a-z0-9][a-z0-9._-]*$`; deployment names are unique.
+- Every alias has at least one deployment.
+- Prices must be quoted, non-negative and finite (`3.00` or `3` unquoted is rejected).
+- `kodikrouter/auto` is rejected: fallback is done by the gateway.
+- `model_id`s starting with `~` (moving aliases) or ending in `:batch` (batch-only) are rejected.
+
+### Database & migrations
+
+Postgres schema is managed with Alembic (`backend/alembic/`). The database URL is read from
+`DATABASE_URL` via the app settings, never from `alembic.ini`.
+
+- The backend container runs `alembic upgrade head` on start (`backend/scripts/start.sh`), so
+  `make up` always boots on the latest schema.
+- `make migrate` applies migrations inside the running backend container.
+- `make migration m="add foo"` autogenerates a new revision from the SQLAlchemy models (runs
+  locally, so Postgres must be reachable at the `DATABASE_URL` in `.env`). Review it before
+  committing.
+- `make db-reset` drops the Postgres volume and starts a fresh, empty `db` service.
+
+## Key decisions & trade-offs
+
+1. **Postgres, not SQLite.**
+   - *Why:* `date_trunc` with time-zone conversion for daily buckets, exact `NUMERIC` for cost, and
+     concurrent writes from parallel requests.
+   - *Trade-off:* a database server is needed to run the app and the tests.
+
+2. **API keys are `gw_` + `token_urlsafe(32)`, stored as HMAC-SHA256 with a server pepper, not
+   bcrypt.**
+   - *Why:* the keys are high-entropy, so a slow password hash adds little, and a deterministic
+     digest allows one indexed lookup per request. The plain key is shown once. Unknown and
+     revoked keys get the same 401.
+   - *Trade-off:* changing `KEY_PEPPER` invalidates every key, and a lost key can't be recovered.
+
+3. **Fallback lives in the gateway, with one retry rule.** KodikRouter's `models`, `route` and
+   `kodikrouter/auto` are never used. Only timeouts, connection errors, 429, 502, 503 and 504
+   move to the next deployment.
+   - *Why:* the gateway controls the order and records every attempt. 500 is not in the brief's
+     list. A locally invalid request (such as a bad header) or a missing upstream key would fail
+     the same way everywhere. A malformed upstream reply is not retried either.
+   - *Trade-off:* a 500 from one vendor reaches the client although another might have answered.
+     Retried timeouts add latency, and the abandoned call may still be billed upstream.
+
+4. **Upstream 401, 402 and 403 become 502** (`upstream_auth_error`, or
+   `upstream_insufficient_credits` for 402).
+   - *Why:* they concern the gateway's account, not the client's key. A 401 would make the
+     `openai` SDK blame the client's key.
+   - *Trade-off:* the SDK treats a 502 as transient and retries it, although a retry can't help.
+
+5. **Streams commit to a deployment only after its first chunk.**
+   - *Why:* until then nothing has reached the client, so fallback still works. An `{"error": ...}`
+     first chunk follows the retry rule by its code (502 if it has none). An empty stream is a
+     502 that is not retried.
+   - *Trade-off:* response headers wait for the first chunk, and after it there is no transparent
+     fallback.
+
+6. **Usage is always requested upstream.** `include_usage` is forced on every stream.
+   - *Why:* cost is computed from the raw upstream chunk, but usage is forwarded only if the client
+     asked. KodikRouter can send usage on a chunk that also has choices, so the gateway removes
+     just the `usage` field and keeps the chunk.
+   - *Trade-off:* a stream that ends before usage arrives is recorded with 0 tokens and 0 cost.
+
+7. **Responses are rebuilt from an allowlist.** Upstream-only fields such as `provider`,
+   `openrouter_metadata`, `native_finish_reason` and `usage.cost` are dropped, and `model` is set
+   to the alias.
+   - *Why:* the body doesn't expose the deployment (the `X-Gateway-Deployment` header does, on
+     purpose), and the client never gets a float cost.
+   - *Trade-off:* a new OpenAI field must be added to the list. `message` and `delta` are copied
+     as they are, so upstream extras such as `reasoning` still pass through.
+
+8. **Money is `Decimal` end to end.** Prices are quoted strings in `catalog.yaml` (unquoted
+   numbers are rejected). The total is rounded once, `ROUND_HALF_UP`, to 8 places
+   (`NUMERIC(18,8)`).
+   - *Why:* no float rounding errors. The API returns cost as a string, and the console converts it
+     to a number only for chart bar heights.
+   - *Trade-off:* prices are a hand-copied snapshot, so costs are estimates.
+
+9. **Recording is fail-open, and `X-Request-Id` is the usage row ID.**
+   - *Why:* a failed usage write must not break a response. A stream is recorded in the
+     generator's `finally`, with its own database session, shielded from cancellation.
+   - *Trade-off:* a failed write loses that request's usage; it is only logged.
+
+10. **Usage API definitions.** An error is status ≥ 400 or a mid-stream `error_type`. Days are
+    bucketed in the caller's time zone (`tz`, default UTC). Error rates are per upstream attempt,
+    grouped by vendor (the model ID prefix) or by deployment.
+    - *Why:* per-attempt counting includes failures that fallback hid. KodikRouter is the only
+      provider, so grouping by provider would give one row.
+    - *Trade-off:* the provider error rate is not the share of requests that failed.
+
+11. **Fault injection is a per-deployment check in the router** that raises a real
+    `ProviderError`.
+    - *Why:* retry rules, fallback, error mapping and recording behave as for real failures.
+      Recorded errors carry an `injected:` marker so they can be filtered out.
+    - *Trade-off:* faults live in one process's memory, and the HTTP client code is bypassed.
+
+12. **The catalog is validated at startup.** Deployment names must be unique, and
+    `kodikrouter/auto`, `~` moving aliases and `:batch` IDs are rejected. A test checks that each
+    alias in the real catalog spans at least two vendors.
+    - *Why:* a bad catalog should stop the app, not fail a request. `fast-chat` puts a
+      direct-answer model first because reasoning models spent the token budget "thinking".
+    - *Trade-off:* catalog changes need a restart, and the `fast-chat` primary is not its cheapest
+      deployment.
+
+13. **Console.** The admin token is kept in `localStorage` and the playground key in
+    `sessionStorage`. API types are generated from the backend's OpenAPI schema. nginx serves the
+    build and proxies `/v1`, `/admin` and `/healthz`, with buffering off for SSE. Routes are
+    code-split.
+    - *Why:* the admin token is entered once, a plain API key shouldn't outlive the tab, and one
+      origin avoids CORS.
+    - *Trade-off:* an XSS bug could read both stored secrets. Types must be regenerated by hand
+      (`npm run gen:api`), and completion response types are hand-written.
+
+## Notable libraries
+
+### Backend
+
+| Library                          | Why                                                                  |
+| -------------------------------- | -------------------------------------------------------------------- |
+| FastAPI (on uvicorn)             | Async API with pydantic validation and a generated OpenAPI schema    |
+| pydantic v2, pydantic-settings   | Request, response and catalog validation; typed settings from `.env` |
+| httpx                            | Async upstream client with per-phase timeouts and streamed responses |
+| SQLAlchemy 2.0 (async) + asyncpg | Typed models and queries without blocking the event loop             |
+| Alembic                          | Versioned schema migrations                                          |
+| PyYAML                           | Loads the model catalog                                              |
+| uv                               | Locked, reproducible Python environment, locally and in Docker       |
+| pytest, pytest-asyncio           | Test runner with async tests                                         |
+| respx                            | Mocks upstream httpx calls, so tests never reach the real API        |
+| openai (tests only)              | Acceptance tests with the official SDK                               |
+
+### Frontend
+
+| Library                          | Why                                                   |
+| -------------------------------- | ----------------------------------------------------- |
+| React, TypeScript, Vite          | Typed UI with a fast dev server and build             |
+| TanStack Query                   | Fetching, caching and polling of server data          |
+| React Router                     | Client-side routes, and filters kept in the URL       |
+| shadcn/ui (Radix) + Tailwind CSS | Accessible components whose source lives in the repo  |
+| Recharts                         | Daily usage chart                                     |
+| openapi-typescript               | API types generated from the backend's OpenAPI schema |
+| Vitest, Testing Library, MSW     | Screen tests against a mocked HTTP API                |
+
+### Infrastructure
+
+| Library              | Why                                                            |
+| -------------------- | -------------------------------------------------------------- |
+| Docker Compose       | Starts Postgres, backend and console with one command          |
+| nginx (unprivileged) | Serves the console and proxies the API without running as root |
+
+## Testing
+
+```bash
+make setup
+make install
+make test
+```
+
+`make test` runs the backend tests (pytest), then the console tests (Vitest). The first two
+commands are needed once. Postgres starts automatically (only the `db` container); backend tests
+use a separate `gateway_test` database. Tests never call the real API: respx mocks the upstream.
+
+| Suite    | Tests                 |
+| -------- | --------------------- |
+| Backend  | 442                   |
+| Frontend | 338, in 27 test files |
+
+Covered:
+
+- `Decimal` cost calculation
+- the fallback matrix (which errors are retried), for normal and streaming requests
+- usage recording, including streamed requests
+- API key and admin auth
+- the OpenAI error format
+- acceptance tests with the official `openai` SDK
+- the usage API
+- the console screens, with MSW
+
+`make lint` runs ruff, mypy and ESLint.
+
+### Live checks
+
+These make real, billed calls, so they are not part of `make test`. With the gateway running:
+
+```bash
+make sdk-smoke KEY=<gateway key>
+```
+
+It checks the model list, a chat, a streamed chat and an unknown model with the `openai` SDK
+(see [Live SDK check](#live-sdk-check)). The [fallback demo](#demo-watch-fallback-happen) is a
+manual live check.
+
+## API reference
+
+Both kinds of auth use `Authorization: Bearer <token>`: **API key** is a gateway key, **Admin** is
+`ADMIN_TOKEN`.
+
+| Method | Path                           | Auth    | Purpose                                                     |
+| ------ | ------------------------------ | ------- | ----------------------------------------------------------- |
+| POST   | `/v1/chat/completions`         | API key | Chat completion, optionally streamed, with fallback         |
+| GET    | `/v1/models`                   | API key | List the model aliases                                      |
+| GET    | `/v1/models/{model}`           | API key | Get one alias                                               |
+| GET    | `/admin/keys`                  | Admin   | List API keys                                               |
+| POST   | `/admin/keys`                  | Admin   | Create a key; the plain key is returned once                |
+| DELETE | `/admin/keys/{key_id}`         | Admin   | Revoke a key                                                |
+| GET    | `/admin/catalog`               | Admin   | Aliases with their deployments and prices                   |
+| GET    | `/admin/usage`                 | Admin   | Totals and a series by `day`, `model` or `key` (`group_by`) |
+| GET    | `/admin/usage/providers`       | Admin   | Error rate and latency per vendor and deployment            |
+| GET    | `/admin/requests`              | Admin   | Paged request log                                           |
+| GET    | `/admin/requests/{request_id}` | Admin   | One request with its attempts                               |
+| GET    | `/admin/faults`                | Admin   | List active faults                                          |
+| PUT    | `/admin/faults/{deployment}`   | Admin   | Set a fault on a deployment                                 |
+| DELETE | `/admin/faults/{deployment}`   | Admin   | Remove one fault                                            |
+| DELETE | `/admin/faults`                | Admin   | Remove all faults                                           |
+| GET    | `/healthz`                     | None    | Liveness check                                              |
+
+The usage and request log endpoints accept `from`, `to`, `tz`, `api_key_id` and `model` filters.
+Full request and response schemas are at http://localhost:8000/docs.
+
+## What's done / what's not
+
+### Core requirements
+
+Backend:
+
+- [x] Python 3.11+ and FastAPI
+- [x] `POST /v1/chat/completions` works with the official `openai` SDK
+- [x] Request fields `model`, `messages`, `temperature`, `max_tokens`, `stream`, `stream_options`
+- [x] SSE streaming
+- [x] Model aliases from a YAML catalog, listed at `GET /v1/models`
+- [x] KodikRouter upstream with async httpx, behind a provider interface
+- [x] Gateway-side fallback with the retry rules, and `X-Gateway-Deployment`
+- [x] API keys: hashed, shown once, Bearer auth; admin create, list and revoke
+- [x] Usage and `Decimal` cost per request and attempt, with a usage API
+- [x] Errors in the OpenAI format
+- [x] Fault injection
+- [x] Postgres with Alembic migrations
+- [x] pytest and respx tests that never call the real API
+
+Console:
+
+- [x] Admin token login
+- [x] API keys: create, list, revoke
+- [x] Playground, streaming and non-streaming
+- [x] Usage: totals, daily chart, request log with attempts, error rate per provider
+
+Deliverables:
+
+- [x] `docker compose` setup, `.env.example`, `Makefile` and seed script
+- [x] Backend and console tests
+- [x] README with quick start and design notes
+- [ ] README section "How I used AI tools" (not written yet)
+
+### Optional extras
+
+| Extra                  | Status   | What is in the code                                                                 |
+| ---------------------- | -------- | ----------------------------------------------------------------------------------- |
+| Cancellation           | Partial  | Streams close the upstream and are recorded as cancelled; non-streaming calls run on |
+| Mid-stream failure     | Partial  | Recorded as `stream_interrupted`; no error event reaches the client                 |
+| Price sync             | Not done | Prices are copied by hand                                                           |
+| Circuit breaker        | Not done |                                                                                     |
+| Rate limits & budgets  | Not done |                                                                                     |
+| Routing strategies     | Not done | Catalog order only                                                                  |
+| Caching                | Not done |                                                                                     |
+| Token estimation       | Not done | The `usage_estimated` column exists but is never set                                |
+| Tool calling           | Not done | `tools` and `tool_choice` are dropped                                               |
+| Second provider        | Not done | The provider interface and registry are ready; only KodikRouter is registered       |
+| Operations             | Not done | No structured logs, metrics, CI or load test; plain-text logs only                  |
+
+## Known limitations
+
+- **Fault injection is in memory, per process.** Several workers would each have their own faults.
+- **No total deadline per request.** `UPSTREAM_READ_TIMEOUT` limits the wait between bytes, per
+  attempt. Silent upstreams can cost about the number of deployments × that timeout (3 × 60 s), and
+  an upstream that keeps trickling bytes has no limit.
+- **A client disconnect only partly stops the work.**
+  - During a stream, the gateway closes the upstream connection and records the request as
+    cancelled, normally with 0 tokens and 0 cost because usage had not arrived.
+  - Before the first chunk, the disconnect is noticed only once that chunk arrives.
+  - A non-streaming call runs to completion and is recorded as a normal request, with its cost.
+  - Whether KodikRouter stops generating or billing when the connection closes is not verified.
+- **Mid-stream upstream errors are silent.** The stream ends with `[DONE]` and is recorded as
+  `stream_interrupted`, but no error event is sent to the client yet.
+- **Streams without a usage chunk record 0 tokens.** There is no estimation.
+- **Prices are estimates,** copied by hand from KodikRouter's catalog.
+- **SDK retries stack on gateway fallback.** The `openai` SDK retries 429 and 5xx responses by
+  default (`max_retries=2`), and each retry runs the gateway's whole fallback chain again. With
+  three deployments, one call can become up to nine upstream attempts, recorded as three
+  requests. Pass `max_retries=0` to the client to leave retrying to the gateway.
+- **One shared admin token, no roles,** and the console keeps it in `localStorage`.
+- **Requests rejected before routing are not recorded** (invalid body, missing or invalid key).
+- **The provider error rate groups by vendor prefix,** because there is a single upstream provider.
+
+## Next steps
+
+In priority order:
+
+1. Send an error event when a stream fails midway.
+2. Estimate tokens for cancelled and interrupted streams, and cancel non-streaming upstream calls
+   when the client leaves.
+3. Add a total deadline per request.
+4. Sync prices from KodikRouter's catalog.
+5. Add a circuit breaker with a deployment health view.
+6. Add per-key rate limits and budgets, enforced atomically.
+7. Move fault and breaker state to Redis, so that workers share it.
+8. Add structured logs, metrics and CI.
+
 ## How I used AI tools
 
-TBD
+I worked with Claude throughout the project, but I made the decisions and checked
+the results myself.
+
+**Planning.** I gave Claude the task PDF and asked it to analyse the brief: the
+requirements, the ambiguous points and the risks. I added my own requirements and
+preferences, then asked for a step-by-step roadmap where every feature is one commit.
+After reviewing and adjusting the plan, I asked for detailed instructions for each
+commit, including small, focused prompts for Claude Code rather than one prompt per
+large feature.
+
+**Guardrails.** I created a `CLAUDE.md` with the brief's hard requirements (retry
+rules, Decimal money, OpenAI error format, no real API calls in tests) and my
+architecture rules (for example the frontend structure: shared components in
+`src/ui/`, page components in `src/pages/<page>/_components/`), and later enforced
+part of it with an ESLint rule. Claude Code reads this file in every session, so the
+rules held across the whole project.
+
+**Review and verification.** I reviewed every diff before committing and ran the
+tests and lint each time. I also ran report-only audit prompts in the middle of the
+project (security, requirements compliance, live behaviour) and fixed the findings in
+separate `fix:` commits. A few examples of problems caught this way:
+- an audit found that a missing upstream key produced an invalid HTTP header, which
+  was classified as a retryable connection error, so the gateway retried every
+  deployment; it is now a non-retryable error
+- a live smoke test against KodikRouter showed that responses carried upstream-only
+  fields (`provider`, `openrouter_metadata`, a float `usage.cost`) and that usage
+  arrives on a chunk that also has `choices`; this led to the response sanitizer and
+  to reading usage from the raw chunk
+- I cross-checked the gateway's Decimal cost against KodikRouter's own `usage.cost`,
+  and they matched exactly
+- when I reordered the catalog, a block ended up under the wrong alias; the catalog
+  validation test caught it before it was committed
+- testing real models showed that some "fast" models spend their token budget on
+  reasoning, so I put a direct-answer model first in `fast-chat`
+
+AI made me much faster, especially on Python and FastAPI, which are not my main
+stack, but it was not always right: some suggestions had to be corrected after real
+testing. Verifying everything with tests, audits and live traffic was the most
+important part of the workflow.

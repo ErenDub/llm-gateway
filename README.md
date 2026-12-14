@@ -720,6 +720,7 @@ Deliverables:
 - **One shared admin token, no roles,** and the console keeps it in `localStorage`.
 - **Requests rejected by validation are not recorded** (invalid body, such as empty `messages`), even with a valid key, because FastAPI validates the body before the handler runs. Next step: validate inside the handler, after authentication, and record a 400.
 - **Unauthenticated requests are not recorded,** as there is no key to attribute them to. They are visible only in the application logs (uvicorn's access log).
+- **The 2 MB body limit is enforced by nginx only,** so direct calls to the backend (port 8000) are not limited. On a 413 the `X-Request-Id` is nginx's own `$request_id` (32 hex characters), not a UUID, because the backend never sees the request; it is not in the usage log.
 - **Recording is fail-open.** If the database write fails, the response still succeeds and the record is lost (logged at ERROR with the request ID).
 - **The provider error rate groups by vendor prefix,** because there is a single upstream provider.
 

@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 SSE_DONE = b"data: [DONE]\n\n"
 STREAM_INTERRUPTED = "stream_interrupted"
+MISSING_DONE_MESSAGE = "upstream stream ended without [DONE]"
 
 # The event loop only holds weak references to tasks, so keep pending writes alive here.
 _pending_writes: set[asyncio.Task[None]] = set()
@@ -36,6 +37,7 @@ class StreamStats:
     usage: dict[str, Any] | None = None  # last raw upstream usage seen
     error_message: str | None = None
     cancelled: bool = False
+    finish_seen: bool = False  # some chunk carried a finish_reason
     completed: bool = False  # the upstream ended normally
 
     def ttft_ms(self) -> int | None:
@@ -66,20 +68,21 @@ async def stream_chunks(
 ) -> AsyncGenerator[bytes, None]:
     """Relay sanitized SSE events for ``handle``, always ending with ``[DONE]``.
 
-    A mid-stream upstream error or ProviderError ends the stream early. The outcome is
-    noted in ``stats``. On every exit path, including client-disconnect cancellation,
+    A mid-stream upstream error or ProviderError ends the stream early, and an upstream
+    that stops with neither a finish_reason nor ``[DONE]`` counts as interrupted too.
+    The outcome is noted in ``stats``. On every exit path, including client-disconnect cancellation,
     the upstream is closed and then usage is recorded once. A generator left suspended
     must be closed for that to happen: serve it with ``StreamRelayResponse``.
     """
     stats.first_chunk_at = handle.first_chunk_at
     try:
-        _note_usage(stats, handle.first_chunk)
+        _note_chunk(stats, handle.first_chunk)
         first = sanitize_chunk(handle.first_chunk, alias, include_usage)
         if first is not None:
             yield sse_event(first)
         try:
             async for chunk in handle.upstream.chunks:
-                _note_usage(stats, chunk)
+                _note_chunk(stats, chunk)
                 if "error" in chunk:
                     stats.error_message = _chunk_error_message(chunk)
                     _log_stream_failure(request_id, handle, "upstream error chunk")
@@ -88,7 +91,7 @@ async def stream_chunks(
                 if sanitized is not None:
                     yield sse_event(sanitized)
             else:
-                stats.completed = True
+                _note_upstream_end(stats, request_id, handle)
         except ProviderError as err:
             stats.error_message = err.message
             _log_stream_failure(request_id, handle, str(err))
@@ -178,11 +181,39 @@ async def _finish_despite_cancel(write: Coroutine[Any, Any, None]) -> None:
     await asyncio.shield(task)
 
 
-def _note_usage(stats: StreamStats, chunk: dict[str, Any]) -> None:
-    """Keep the latest raw ``usage`` dict, before sanitizing can drop it."""
+def _note_chunk(stats: StreamStats, chunk: dict[str, Any]) -> None:
+    """Note the latest raw ``usage`` and any finish_reason, before sanitizing."""
     usage = chunk.get("usage")
     if isinstance(usage, dict):
         stats.usage = usage
+    if _has_finish_reason(chunk):
+        stats.finish_seen = True
+
+
+def _has_finish_reason(chunk: dict[str, Any]) -> bool:
+    choices = chunk.get("choices")
+    if not isinstance(choices, list):
+        return False
+    return any(isinstance(c, dict) and c.get("finish_reason") is not None for c in choices)
+
+
+def _note_upstream_end(stats: StreamStats, request_id: str, handle: StreamHandle) -> None:
+    """Decide whether an upstream that ran out of chunks had actually finished.
+
+    Some providers omit ``[DONE]``, so a finish_reason is enough on its own.
+    """
+    if handle.upstream.done_seen:
+        stats.completed = True
+    elif stats.finish_seen:
+        stats.completed = True
+        logger.warning(
+            "upstream stream finished without [DONE]: request_id=%s deployment=%s",
+            request_id,
+            handle.deployment.name,
+        )
+    else:
+        stats.error_message = MISSING_DONE_MESSAGE
+        _log_stream_failure(request_id, handle, MISSING_DONE_MESSAGE)
 
 
 def _chunk_error_message(chunk: dict[str, Any]) -> str:

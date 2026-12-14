@@ -36,6 +36,7 @@ class FakeUpstreamStream:
     """
 
     def __init__(self, steps: Sequence[FakeStep]) -> None:
+        self.done_seen = False  # set once every step has been replayed
         self.closed = False
         self.close_count = 0
         self._chunks = self._replay(copy.copy(steps))
@@ -60,6 +61,7 @@ class FakeUpstreamStream:
                 await asyncio.Event().wait()  # never set: only cancellation gets past
             else:
                 yield copy.deepcopy(step)
+        self.done_seen = True
 
 
 class FakeProvider:

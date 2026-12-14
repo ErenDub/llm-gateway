@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any
 
 DATA_PREFIX = "data:"
@@ -11,6 +12,13 @@ PREVIEW_LEN = 80
 
 class SSEDecodeError(ValueError):
     """An SSE ``data:`` payload is not a valid JSON object."""
+
+
+@dataclass(slots=True)
+class SSEStatus:
+    """What the parser saw besides the chunks; filled in while it is iterated."""
+
+    done_seen: bool = False
 
 
 def _preview(text: str) -> str:
@@ -27,16 +35,21 @@ def _parse_data(data: str) -> dict[str, Any]:
     return parsed
 
 
-async def iter_sse_json(lines: AsyncIterator[str]) -> AsyncIterator[dict[str, Any]]:
+async def iter_sse_json(
+    lines: AsyncIterator[str], status: SSEStatus | None = None
+) -> AsyncIterator[dict[str, Any]]:
     """Yield parsed JSON objects from ``data:`` lines until ``[DONE]``.
 
     Blank lines, ``:`` comments (keep-alives) and other SSE fields
-    (``event:``, ``id:``, ``retry:``) are ignored.
+    (``event:``, ``id:``, ``retry:``) are ignored. The iterator also ends if the
+    lines run out first; ``status.done_seen`` tells the two cases apart.
     """
     async for line in lines:
         if not line.startswith(DATA_PREFIX):
             continue
         data = line[len(DATA_PREFIX) :].strip()
         if data == DONE_MARKER:
+            if status is not None:
+                status.done_seen = True
             return
         yield _parse_data(data)

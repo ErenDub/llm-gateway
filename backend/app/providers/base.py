@@ -55,6 +55,11 @@ class UpstreamStream(Protocol):
         """Parsed SSE chunks; iteration errors are raised as ProviderError."""
         ...
 
+    @property
+    def done_seen(self) -> bool:
+        """Whether ``[DONE]`` arrived; meaningful once ``chunks`` is exhausted."""
+        ...
+
     async def aclose(self) -> None:
         """Close the upstream response. Safe to call more than once."""
         ...

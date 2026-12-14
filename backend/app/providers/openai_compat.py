@@ -9,7 +9,7 @@ from typing import Any, NoReturn
 import httpx
 
 from app.providers.base import ProviderError, UpstreamStream
-from app.providers.sse import SSEDecodeError, iter_sse_json
+from app.providers.sse import SSEDecodeError, SSEStatus, iter_sse_json
 
 logger = logging.getLogger(__name__)
 
@@ -27,15 +27,26 @@ STRIPPED_FIELDS = ("models", "route")
 class _HttpUpstreamStream:
     """UpstreamStream backed by an open httpx streaming response."""
 
-    def __init__(self, response: httpx.Response, chunks: AsyncGenerator[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        response: httpx.Response,
+        chunks: AsyncGenerator[dict[str, Any]],
+        status: SSEStatus,
+    ) -> None:
         self._response = response
         self._chunks = chunks
+        self._status = status
         self._closed = False
 
     @property
     def chunks(self) -> AsyncIterator[dict[str, Any]]:
         """Parsed SSE chunks of the upstream response."""
         return self._chunks
+
+    @property
+    def done_seen(self) -> bool:
+        """Whether the upstream ended its stream with ``[DONE]``."""
+        return self._status.done_seen
 
     async def aclose(self) -> None:
         """Close the chunk iterator and the upstream response; idempotent."""
@@ -115,7 +126,8 @@ class OpenAICompatibleProvider:
         self._log_response(model_id, response.status_code, started)
         if not response.is_success:
             await self._raise_for_failed_stream(response)
-        return _HttpUpstreamStream(response, self._iter_chunks(response))
+        status = SSEStatus()
+        return _HttpUpstreamStream(response, self._iter_chunks(response, status), status)
 
     @asynccontextmanager
     async def stream(
@@ -163,10 +175,12 @@ class OpenAICompatibleProvider:
             await response.aclose()
         raise self._map_error(response)
 
-    async def _iter_chunks(self, response: httpx.Response) -> AsyncGenerator[dict[str, Any]]:
+    async def _iter_chunks(
+        self, response: httpx.Response, status: SSEStatus
+    ) -> AsyncGenerator[dict[str, Any]]:
         """Parse SSE chunks, mapping mid-stream HTTP and parse errors to ProviderError."""
         try:
-            async for chunk in iter_sse_json(response.aiter_lines()):
+            async for chunk in iter_sse_json(response.aiter_lines(), status):
                 yield chunk
         except httpx.HTTPError as exc:
             raise self._map_error(exc) from exc

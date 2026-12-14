@@ -52,10 +52,15 @@ def sample_stream_chunks() -> list[dict[str, Any]]:
     ]
 
 
-def sse_response(chunks: Sequence[dict[str, Any]]) -> httpx.Response:
-    """A 200 text/event-stream response: one ``data:`` event per chunk, then ``[DONE]``."""
+def sse_response(chunks: Sequence[dict[str, Any]], done: bool = True) -> httpx.Response:
+    """A 200 text/event-stream response: one ``data:`` event per chunk, then ``[DONE]``.
+
+    With ``done=False`` the body just ends after the last chunk.
+    """
     events = [f"data: {json.dumps(chunk)}\n\n" for chunk in chunks]
-    body = "".join([*events, "data: [DONE]\n\n"]).encode()
+    if done:
+        events.append("data: [DONE]\n\n")
+    body = "".join(events).encode()
     return httpx.Response(200, content=body, headers={"Content-Type": "text/event-stream"})
 
 

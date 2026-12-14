@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from app.providers.sse import iter_sse_json
+from app.providers.sse import SSEStatus, iter_sse_json
 
 
 async def _lines(items: list[str], consumed: list[str] | None = None) -> AsyncIterator[str]:
@@ -68,3 +68,17 @@ async def test_error_chunk_is_yielded_as_is() -> None:
     ]
 
     assert await _collect(lines) == [{"id": 1}, error]
+
+
+@pytest.mark.parametrize(
+    ("lines", "done_seen"),
+    [(['data: {"id": 1}', "data: [DONE]"], True), (['data: {"id": 1}'], False)],
+    ids=["terminated", "truncated"],
+)
+async def test_reports_whether_done_was_seen(lines: list[str], done_seen: bool) -> None:
+    status = SSEStatus()
+
+    chunks = [chunk async for chunk in iter_sse_json(_lines(lines), status)]
+
+    assert chunks == [{"id": 1}]
+    assert status.done_seen is done_seen

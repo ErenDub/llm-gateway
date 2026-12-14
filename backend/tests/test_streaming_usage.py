@@ -1,6 +1,7 @@
 """Usage recording for stream=true requests: exactly one requests row, however they end."""
 
 import json
+import logging
 import uuid
 from decimal import Decimal
 from typing import Any
@@ -226,3 +227,71 @@ async def test_mid_stream_error_is_recorded_as_interrupted(
     assert row.error_type == "stream_interrupted"
     assert row.error_message == "upstream broke"
     assert await _attempts(db_session) == [("test-chat.primary", None)]
+
+
+def _warnings(caplog: pytest.LogCaptureFixture, request_id: str) -> list[str]:
+    """Messages of the stream relay's warnings about this request."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.services.streaming"
+        and record.levelno == logging.WARNING
+        and request_id in record.getMessage()
+    ]
+
+
+async def test_truncated_stream_is_recorded_as_interrupted(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    db_session: AsyncSession,
+    respx_mock: respx.MockRouter,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    content = _chunks_with_usage()[:1]  # no finish_reason, no [DONE]
+    mock_chat_upstream(respx_mock, {PRIMARY: sse_response(content, done=False)})
+
+    resp = await _post(client, auth_headers)
+
+    assert len(_client_chunks(resp)) == 1  # the client still gets our [DONE]
+    row = await _only_row(db_session, resp)
+    assert (row.status_code, row.error_type) == (200, "stream_interrupted")
+    assert row.error_message == "upstream stream ended without [DONE]"
+    assert len(_warnings(caplog, resp.headers["X-Request-Id"])) == 1
+
+
+@pytest.mark.parametrize("length", [2, 3], ids=["finish-last", "usage-after-finish"])
+async def test_finished_stream_without_done_is_recorded_as_complete(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    db_session: AsyncSession,
+    respx_mock: respx.MockRouter,
+    caplog: pytest.LogCaptureFixture,
+    length: int,
+) -> None:
+    chunks = _chunks_with_usage()[:length]
+    mock_chat_upstream(respx_mock, {PRIMARY: sse_response(chunks, done=False)})
+
+    resp = await _post(client, auth_headers)
+
+    _client_chunks(resp)
+    row = await _only_row(db_session, resp)
+    assert (row.status_code, row.error_type, row.error_message) == (200, None, None)
+    [warning] = _warnings(caplog, resp.headers["X-Request-Id"])
+    assert "[DONE]" in warning
+
+
+async def test_terminated_stream_logs_no_warning(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    db_session: AsyncSession,
+    respx_mock: respx.MockRouter,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mock_chat_upstream(respx_mock, {PRIMARY: sse_response(_chunks_with_usage())})
+
+    resp = await _post(client, auth_headers)
+
+    _client_chunks(resp)
+    row = await _only_row(db_session, resp)
+    assert (row.error_type, row.error_message) == (None, None)
+    assert _warnings(caplog, resp.headers["X-Request-Id"]) == []

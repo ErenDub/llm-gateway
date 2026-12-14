@@ -460,6 +460,11 @@ export interface components {
             delay_ms: number;
             /** Times */
             times?: number | null;
+            /**
+             * After Chunks
+             * @description Fail a streaming response after this many upstream chunks instead of before the call. Needs status_code or timeout. Non-streaming requests ignore the fault.
+             */
+            after_chunks?: number | null;
         };
         /** FaultList */
         FaultList: {
@@ -479,6 +484,8 @@ export interface components {
             timeout: boolean;
             /** Delay Ms */
             delay_ms: number;
+            /** After Chunks */
+            after_chunks: number | null;
             /** Remaining Times */
             remaining_times: number | null;
         };

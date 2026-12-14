@@ -26,8 +26,10 @@ export function formatCost(cost: string): string {
   return `$${grouped}.${decimals}`
 }
 
-export function formatTokens(tokens: number): string {
-  return integerFormat.format(tokens)
+/** A grouped integer, marked with "≈" if it is only an estimate. */
+export function formatTokens(tokens: number, estimated = false): string {
+  const text = integerFormat.format(tokens)
+  return estimated ? `≈${text}` : text
 }
 
 /** Format an ISO timestamp in the browser's local time zone. */

@@ -7,7 +7,8 @@ from app.catalog import Catalog
 from app.catalog.models import Deployment, ModelAlias
 from app.providers.base import Provider, ProviderError, UpstreamStream
 from app.providers.registry import ProviderRegistry
-from app.routing.faults import FaultInjector
+from app.routing.faults import Fault, FaultInjector
+from app.routing.midstream import MidStreamFaultStream
 from app.routing.types import (
     Attempt,
     RouteResult,
@@ -43,8 +44,8 @@ def _empty_stream_error(provider: str) -> ProviderError:
     return error
 
 
-def _chunk_error(provider: str, chunk: dict[str, Any]) -> ProviderError | None:
-    """Convert an upstream ``{"error": ...}`` first chunk into a ProviderError."""
+def chunk_error(provider: str, chunk: dict[str, Any]) -> ProviderError | None:
+    """Convert an upstream ``{"error": ...}`` chunk into a ProviderError."""
     if "error" not in chunk:
         return None
     detail = chunk["error"]
@@ -106,10 +107,13 @@ class Router:
         # Single place to filter deployments later (e.g. circuit breaker).
         return list(alias.deployments)
 
-    async def _check_fault(self, deployment: Deployment, request_id: str) -> None:
-        """Raise the deployment's injected ProviderError, if fault injection is on."""
-        if self.faults is not None:
-            await self.faults.check(deployment, request_id)
+    async def _check_fault(
+        self, deployment: Deployment, request_id: str, *, streaming: bool = False
+    ) -> Fault | None:
+        """Raise the deployment's injected ProviderError, or return its mid-stream fault."""
+        if self.faults is None:
+            return None
+        return await self.faults.check(deployment, request_id, streaming=streaming)
 
     async def chat(self, alias: str, payload: dict[str, Any], request_id: str) -> RouteResult:
         """Run a non-streaming completion; raise RoutingFailed if no deployment serves it.
@@ -157,8 +161,10 @@ class Router:
             provider = self._providers.get(deployment.provider)
             started = start_timer()
             try:
-                await self._check_fault(deployment, request_id)
-                upstream, first_chunk = await self._open_first_chunk(provider, deployment, body)
+                fault = await self._check_fault(deployment, request_id, streaming=True)
+                upstream, first_chunk = await self._open_first_chunk(
+                    provider, deployment, body, fault
+                )
             except ProviderError as err:
                 attempts.append(_failed_attempt(attempt_no, deployment, err, elapsed_ms(started)))
                 if not err.retryable:
@@ -181,16 +187,24 @@ class Router:
 
     @staticmethod
     async def _open_first_chunk(
-        provider: Provider, deployment: Deployment, body: dict[str, Any]
+        provider: Provider,
+        deployment: Deployment,
+        body: dict[str, Any],
+        fault: Fault | None,
     ) -> tuple[UpstreamStream, dict[str, Any]]:
-        """Open the upstream and read its first chunk; close it again on any failure."""
+        """Open the upstream and read its first chunk; close it again on any failure.
+
+        A mid-stream ``fault`` wraps the upstream first, so the first chunk counts towards it.
+        """
         upstream = await provider.open_stream(deployment.model_id, body)
+        if fault is not None and fault.after_chunks is not None:
+            upstream = MidStreamFaultStream(upstream, provider.name, fault.after_chunks, fault)
         try:
             try:
                 first_chunk = await anext(upstream.chunks)
             except StopAsyncIteration:
                 raise _empty_stream_error(provider.name) from None
-            error = _chunk_error(provider.name, first_chunk)
+            error = chunk_error(provider.name, first_chunk)
             if error is not None:
                 raise error
         except BaseException:

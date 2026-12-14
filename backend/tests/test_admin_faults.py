@@ -56,6 +56,9 @@ async def test_put_on_unknown_deployment_is_not_found(
         ({"timeout": "maybe"}, "timeout"),
         ({"status_code": 503, "delay_ms": 30_001}, "delay_ms"),
         ({"status_code": 503, "times": 0}, "times"),
+        ({"status_code": 503, "after_chunks": 0}, "after_chunks"),
+        ({"after_chunks": 2}, "status_code"),
+        ({"status_code": 503, "timeout": True, "after_chunks": 2}, "status_code"),
     ],
 )
 async def test_invalid_body_names_the_offending_field(
@@ -78,6 +81,7 @@ async def test_put_list_and_delete(client: AsyncClient, admin_headers: dict[str,
         "status_code": 503,
         "timeout": False,
         "delay_ms": 10,
+        "after_chunks": None,
         "remaining_times": 3,
     }
 
@@ -103,3 +107,14 @@ async def test_delete_all_clears_every_fault(
     assert (await client.delete(ENDPOINT, headers=admin_headers)).status_code == 204
 
     assert (await client.get(ENDPOINT, headers=admin_headers)).json() == {"data": []}
+
+
+@pytest.mark.parametrize("failure", [{"status_code": 503}, {"timeout": True}])
+async def test_after_chunks_is_accepted_and_listed(
+    client: AsyncClient, admin_headers: dict[str, str], failure: dict[str, Any]
+) -> None:
+    put = await client.put(PRIMARY_URL, json={**failure, "after_chunks": 2}, headers=admin_headers)
+
+    assert (put.status_code, put.json()["after_chunks"]) == (200, 2)
+    listed = await client.get(ENDPOINT, headers=admin_headers)
+    assert listed.json()["data"] == [put.json()]

@@ -1,6 +1,8 @@
 """End-to-end stream=true matrix through POST /v1/chat/completions (upstream mocked)."""
 
 import uuid
+from collections.abc import AsyncIterator
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -22,7 +24,7 @@ from tests.test_streaming_usage import (
     _only_row,
     _post,
 )
-from tests.upstream import mock_chat_upstream, sse_response
+from tests.upstream import UPSTREAM_CHAT_URL, mock_chat_upstream, sse_response
 
 TEXTS = ["Hel", "lo ", "world"]
 UPSTREAM_ONLY = ("provider", "openrouter_metadata", "native_finish_reason", "cost")
@@ -42,8 +44,8 @@ def _error_event(code: int) -> dict[str, Any]:
     return {"error": {"code": code, "message": f"upstream said {code}"}}
 
 
-def _stream_chunks(resp: httpx.Response, deployment: str, attempts: int) -> list[dict[str, Any]]:
-    """Check status, headers and SSE framing of a successful stream; return its chunks."""
+def _stream_events(resp: httpx.Response, deployment: str, attempts: int) -> list[dict[str, Any]]:
+    """Check status, headers and SSE framing of a stream; return the events before [DONE]."""
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/event-stream")
     assert resp.headers["Cache-Control"] == "no-cache"
@@ -51,10 +53,27 @@ def _stream_chunks(resp: httpx.Response, deployment: str, attempts: int) -> list
     assert resp.headers["X-Gateway-Deployment"] == deployment
     assert resp.headers["X-Gateway-Attempts"] == str(attempts)
     assert uuid.UUID(resp.headers["X-Request-Id"]).version == 4
-    chunks, done_seen, after_done = parse_sse(resp.text)
+    events, done_seen, after_done = parse_sse(resp.text)
     assert done_seen and not after_done
+    return events
+
+
+def _stream_chunks(resp: httpx.Response, deployment: str, attempts: int) -> list[dict[str, Any]]:
+    """The chunks of a successful stream."""
+    chunks = _stream_events(resp, deployment, attempts)
     assert {chunk["model"] for chunk in chunks} == {ALIAS}
     return chunks
+
+
+def _interrupted_stream(resp: httpx.Response) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The chunks and the error of a stream the primary failed: one error event, last."""
+    *chunks, last = _stream_events(resp, "test-chat.primary", attempts=1)
+    assert {chunk["model"] for chunk in chunks} == {ALIAS}
+    assert set(last) == {"error"}
+    assert set(last["error"]) == {"message", "type", "param", "code"}
+    assert last["error"]["param"] is None
+    assert last["error"]["message"].startswith("The upstream failed mid-stream: ")
+    return chunks, last["error"]
 
 
 def _content(chunks: list[dict[str, Any]]) -> str:
@@ -207,26 +226,135 @@ async def test_c4_usage_is_sent_once_and_stripped_when_requested(
     await _only_row(db_session, resp)
 
 
-async def test_b1_mid_stream_error_ends_with_done_and_does_not_fall_back(
+def _content_then_error(usage: tuple[int, int] | None = None) -> httpx.Response:
+    """Content deltas, optionally followed by usage, then an upstream 502 error."""
+    chunks = make_stream(TEXTS, usage=usage)
+    if usage is None:
+        chunks = chunks[: len(TEXTS)]  # no finish chunk
+    return sse_response([*chunks, _error_event(502)])
+
+
+async def test_b1_mid_stream_error_sends_one_error_event_and_does_not_fall_back(
     client: AsyncClient,
     auth_headers: dict[str, str],
     db_session: AsyncSession,
     respx_mock: respx.MockRouter,
 ) -> None:
-    content = make_stream(TEXTS)[: len(TEXTS)]
     upstream = mock_chat_upstream(
-        respx_mock,
-        {PRIMARY: sse_response([*content, _error_event(503)]), SECONDARY: _ok_stream()},
+        respx_mock, {PRIMARY: _content_then_error(), SECONDARY: _ok_stream()}
     )
 
     resp = await _post(client, auth_headers)
 
-    chunks = _stream_chunks(resp, "test-chat.primary", attempts=1)
+    chunks, error = _interrupted_stream(resp)
     assert _content(chunks) == "".join(TEXTS)
-    assert len(chunks) == len(content)
-    assert upstream.calls_for(SECONDARY) == 0
+    assert len(chunks) == len(TEXTS)
+    assert (error["code"], error["type"]) == ("upstream_stream_error", "server_error")
+    assert (upstream.calls_for(PRIMARY), len(upstream.payloads)) == (1, 1)
     row = await _only_row(db_session, resp)
     assert (row.status_code, row.error_type) == (200, "stream_interrupted")
+    assert row.usage_estimated is True
+    assert row.input_tokens > 0 and row.output_tokens > 0
+    assert row.cost > 0
+
+
+async def test_b2_upstream_usage_before_the_error_is_billed(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    db_session: AsyncSession,
+    respx_mock: respx.MockRouter,
+) -> None:
+    mock_chat_upstream(respx_mock, {PRIMARY: _content_then_error(usage=(1000, 500))})
+
+    resp = await _post(client, auth_headers)
+
+    _, error = _interrupted_stream(resp)
+    assert error["code"] == "upstream_stream_error"
+    row = await _only_row(db_session, resp)
+    assert (row.error_type, row.usage_estimated) == ("stream_interrupted", False)
+    assert (row.input_tokens, row.output_tokens) == (1000, 500)
+    assert row.cost == Decimal("0.00200000")
+
+
+class _TimesOutAfterContent(httpx.AsyncByteStream):
+    """An upstream body that sends content and then hits the read timeout."""
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield sse_response(make_stream(TEXTS)[: len(TEXTS)], done=False).content
+        raise httpx.ReadTimeout("scripted read timeout")
+
+
+async def test_b3_read_timeout_after_content_is_reported_as_upstream_timeout(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    db_session: AsyncSession,
+    respx_mock: respx.MockRouter,
+) -> None:
+    headers = {"Content-Type": "text/event-stream"}
+    route = respx_mock.post(UPSTREAM_CHAT_URL).mock(
+        return_value=httpx.Response(200, headers=headers, stream=_TimesOutAfterContent())
+    )
+
+    resp = await _post(client, auth_headers)
+
+    chunks, error = _interrupted_stream(resp)
+    assert _content(chunks) == "".join(TEXTS)
+    assert (error["code"], error["type"]) == ("upstream_timeout", "server_error")
+    assert route.call_count == 1
+    row = await _only_row(db_session, resp)
+    assert (row.error_type, row.usage_estimated) == ("stream_interrupted", True)
+
+
+async def test_b4_truncated_stream_is_reported(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    db_session: AsyncSession,
+    respx_mock: respx.MockRouter,
+) -> None:
+    truncated = sse_response(make_stream(TEXTS)[: len(TEXTS)], done=False)
+    mock_chat_upstream(respx_mock, {PRIMARY: truncated})
+
+    resp = await _post(client, auth_headers)
+
+    chunks, error = _interrupted_stream(resp)
+    assert _content(chunks) == "".join(TEXTS)
+    assert error["code"] == "upstream_stream_truncated"
+    row = await _only_row(db_session, resp)
+    assert row.error_type == "stream_interrupted"
+
+
+async def test_b5_finish_reason_without_done_is_a_completed_stream(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    db_session: AsyncSession,
+    respx_mock: respx.MockRouter,
+) -> None:
+    mock_chat_upstream(respx_mock, {PRIMARY: sse_response(make_stream(TEXTS), done=False)})
+
+    resp = await _post(client, auth_headers)
+
+    chunks = _stream_chunks(resp, "test-chat.primary", attempts=1)  # no error event
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    row = await _only_row(db_session, resp)
+    assert (row.error_type, row.usage_estimated) == (None, False)
+
+
+async def test_b6_error_message_names_the_alias_not_the_upstream_model(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    db_session: AsyncSession,
+    respx_mock: respx.MockRouter,
+) -> None:
+    failure = {"error": {"code": 502, "message": f"{PRIMARY} is overloaded"}}
+    stream = sse_response([*make_stream(TEXTS)[:1], failure])
+    mock_chat_upstream(respx_mock, {PRIMARY: stream})
+
+    resp = await _post(client, auth_headers)
+
+    _, error = _interrupted_stream(resp)
+    assert error["message"] == f"The upstream failed mid-stream: {ALIAS} is overloaded"
+    assert PRIMARY not in resp.text
+    await _only_row(db_session, resp)
 
 
 @pytest.mark.parametrize(

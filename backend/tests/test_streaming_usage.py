@@ -201,7 +201,7 @@ async def test_unknown_alias_is_recorded(
 @pytest.mark.parametrize(
     ("before_error", "tokens", "cost"),
     [
-        (sample_stream_chunks()[:1], (0, 0), "0"),
+        (sample_stream_chunks()[:1], None, None),  # estimated
         (_chunks_with_usage(), (1000, 500), "0.00200000"),
     ],
     ids=["no-usage-yet", "usage-already-seen"],
@@ -212,20 +212,25 @@ async def test_mid_stream_error_is_recorded_as_interrupted(
     db_session: AsyncSession,
     respx_mock: respx.MockRouter,
     before_error: list[dict[str, Any]],
-    tokens: tuple[int, int],
-    cost: str,
+    tokens: tuple[int, int] | None,
+    cost: str | None,
 ) -> None:
     error_event = {"error": {"code": 502, "message": "upstream broke"}}
     mock_chat_upstream(respx_mock, {PRIMARY: sse_response([*before_error, error_event])})
 
     resp = await _post(client, auth_headers)
 
-    assert len(_client_chunks(resp)) == len(before_error)
+    assert len(_client_chunks(resp)) == len(before_error) + 1  # plus the error event
     row = await _only_row(db_session, resp)
     _assert_streamed(row, "test-chat.primary")
-    _assert_usage(row, tokens, cost)
+    if tokens is None or cost is None:
+        assert row.usage_estimated is True
+        assert row.input_tokens > 0 and row.output_tokens > 0 and row.cost > 0
+    else:
+        assert row.usage_estimated is False
+        _assert_usage(row, tokens, cost)
     assert row.error_type == "stream_interrupted"
-    assert row.error_message == "upstream broke"
+    assert row.error_message == "upstream_stream_error: upstream broke"
     assert await _attempts(db_session) == [("test-chat.primary", 200)]
 
 
@@ -252,10 +257,10 @@ async def test_truncated_stream_is_recorded_as_interrupted(
 
     resp = await _post(client, auth_headers)
 
-    assert len(_client_chunks(resp)) == 1  # the client still gets our [DONE]
+    assert len(_client_chunks(resp)) == 2  # content and the error event, then [DONE]
     row = await _only_row(db_session, resp)
     assert (row.status_code, row.error_type) == (200, "stream_interrupted")
-    assert row.error_message == "upstream stream ended without [DONE]"
+    assert row.error_message == ("upstream_stream_truncated: upstream stream ended without [DONE]")
     assert len(_warnings(caplog, resp.headers["X-Request-Id"])) == 1
 
 

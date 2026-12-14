@@ -15,6 +15,14 @@ class FaultIn(BaseModel):
     )
     delay_ms: int = Field(default=0, ge=0, le=MAX_DELAY_MS)
     times: int | None = Field(default=None, ge=1)
+    after_chunks: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Fail a streaming response after this many upstream chunks instead of before "
+            "the call. Needs status_code or timeout. Non-streaming requests ignore the fault."
+        ),
+    )
 
     @field_validator("status_code")
     @classmethod
@@ -30,6 +38,7 @@ class FaultIn(BaseModel):
             timeout=self.timeout,
             delay_ms=self.delay_ms,
             times=self.times,
+            after_chunks=self.after_chunks,
         )
 
 
@@ -40,6 +49,7 @@ class FaultOut(BaseModel):
     status_code: int | None
     timeout: bool
     delay_ms: int
+    after_chunks: int | None
     remaining_times: int | None  # None = until removed
 
     @classmethod
@@ -49,6 +59,7 @@ class FaultOut(BaseModel):
             status_code=fault.status_code,
             timeout=fault.timeout,
             delay_ms=fault.delay_ms,
+            after_chunks=fault.after_chunks,
             remaining_times=fault.times,
         )
 

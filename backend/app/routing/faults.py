@@ -3,6 +3,9 @@
 Faults are for demos and testing. They are held in memory, per process, so they are lost on
 restart and not shared between workers. An injected fault raises a real ``ProviderError``, so
 retry rules, fallback and recording behave exactly as for real failures.
+
+A fault with ``after_chunks`` applies to streaming requests only, and fails the real upstream
+stream partway through (see ``app.routing.midstream``). Non-streaming requests ignore it.
 """
 
 import asyncio
@@ -21,12 +24,16 @@ MAX_DELAY_MS = 30_000
 
 @dataclass(frozen=True, slots=True)
 class Fault:
-    """A failure to inject: either an HTTP error status or a timeout."""
+    """A failure to inject: either an HTTP error status or a timeout.
+
+    With ``after_chunks`` the failure happens mid-stream, after that many upstream chunks.
+    """
 
     status_code: int | None
     timeout: bool = False
     delay_ms: int = 0
     times: int | None = None  # None = until removed
+    after_chunks: int | None = None  # None = fail before calling the upstream
 
     def __post_init__(self) -> None:
         if (self.status_code is None) != self.timeout:
@@ -37,6 +44,8 @@ class Fault:
             raise ValueError(f"delay_ms must be between 0 and {MAX_DELAY_MS}")
         if self.times is not None and self.times < 1:
             raise ValueError("times must be at least 1")
+        if self.after_chunks is not None and self.after_chunks < 1:
+            raise ValueError("after_chunks must be at least 1")
 
 
 class FaultInjector:
@@ -61,11 +70,18 @@ class FaultInjector:
         """Return a snapshot of active faults; ``times`` is the number of uses remaining."""
         return dict(self._faults)
 
-    async def check(self, deployment: Deployment, request_id: str) -> None:
-        """Raise the deployment's active fault as a ProviderError, or return if there is none."""
+    async def check(
+        self, deployment: Deployment, request_id: str, *, streaming: bool = False
+    ) -> Fault | None:
+        """Apply the deployment's active fault, if any, before the upstream is called.
+
+        Raises it as a ProviderError. A fault with ``after_chunks`` is instead returned for
+        a streaming request, to be applied to the stream, and ignored (not counted against
+        ``times``) for a non-streaming one. Returns None when there is nothing to apply.
+        """
         fault = self._faults.get(deployment.name)
-        if fault is None:
-            return
+        if fault is None or (fault.after_chunks is not None and not streaming):
+            return None
         # Claim the use before sleeping, so concurrent requests cannot exceed `times`.
         self._consume(deployment.name, fault)
         await asyncio.sleep(fault.delay_ms / 1000)
@@ -75,6 +91,8 @@ class FaultInjector:
             deployment.name,
             fault,
         )
+        if fault.after_chunks is not None:
+            return fault
         detail = "timeout" if fault.timeout else f"status {fault.status_code}"
         raise ProviderError(
             provider=deployment.provider,

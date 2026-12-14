@@ -1,6 +1,7 @@
 import type { RequestDetail } from '@/api/client'
-import { formatCost, formatMs, formatTokens } from '@/lib/format'
+import { formatCost, formatMs } from '@/lib/format'
 import { Stat } from '@/ui/Stat'
+import { TokenCount } from '@/ui/TokenCount'
 
 /** The vendor of the deployment that served, from its "vendor/model" ID. */
 function servingVendor({ final_deployment, attempts }: RequestDetail) {
@@ -13,7 +14,7 @@ function servingVendor({ final_deployment, attempts }: RequestDetail) {
 const yesNo = (value: boolean) => (value ? 'Yes' : 'No')
 
 export function RequestFacts({ request }: { request: RequestDetail }) {
-  const { api_key, stream } = request
+  const { api_key, stream, usage_estimated: estimated } = request
 
   return (
     <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -25,8 +26,12 @@ export function RequestFacts({ request }: { request: RequestDetail }) {
       <Stat term="Provider">{request.provider ?? '—'}</Stat>
       <Stat term="Stream">{yesNo(stream)}</Stat>
       <Stat term="Cancelled">{yesNo(request.cancelled)}</Stat>
-      <Stat term="Input tokens">{formatTokens(request.input_tokens)}</Stat>
-      <Stat term="Output tokens">{formatTokens(request.output_tokens)}</Stat>
+      <Stat term="Input tokens">
+        <TokenCount count={request.input_tokens} estimated={estimated} />
+      </Stat>
+      <Stat term="Output tokens">
+        <TokenCount count={request.output_tokens} estimated={estimated} />
+      </Stat>
       <Stat term="Cost">{formatCost(request.cost)}</Stat>
       <Stat term="Latency">{formatMs(request.latency_ms)}</Stat>
       {stream && (

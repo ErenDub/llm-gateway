@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator, Coroutine, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -13,16 +13,24 @@ from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from app.api.deps import AuthenticatedKey
+from app.api.errors import gateway_error_from_provider
 from app.providers.base import ProviderError
+from app.routing.router import chunk_error
 from app.routing.types import StreamHandle, elapsed_ms
-from app.services.sanitize import sanitize_chunk
-from app.usage import UsageRecord, safe_record_usage, usage_from_response
+from app.schemas.errors import ErrorDetail, ErrorResponse
+from app.services.sanitize import hide_model_id, sanitize_chunk
+from app.usage import UsageRecord, parse_usage, safe_record_usage
+from app.usage.estimate import estimate_input_tokens, estimate_output_tokens
 
 logger = logging.getLogger(__name__)
 
 SSE_DONE = b"data: [DONE]\n\n"
 STREAM_INTERRUPTED = "stream_interrupted"
 MISSING_DONE_MESSAGE = "upstream stream ended without [DONE]"
+MID_STREAM_PREFIX = "The upstream failed mid-stream: "
+UPSTREAM_STREAM_ERROR = "upstream_stream_error"
+UPSTREAM_STREAM_TRUNCATED = "upstream_stream_truncated"
+SERVER_ERROR = "server_error"
 
 # The event loop only holds weak references to tasks, so keep pending writes alive here.
 _pending_writes: set[asyncio.Task[None]] = set()
@@ -35,6 +43,8 @@ class StreamStats:
     started_at: float  # perf_counter at request start
     first_chunk_at: float | None = None
     usage: dict[str, Any] | None = None  # last raw upstream usage seen
+    forwarded_text: list[str] = field(default_factory=list)  # delta contents sent to the client
+    error_code: str | None = None  # set together with error_message
     error_message: str | None = None
     cancelled: bool = False
     finish_seen: bool = False  # some chunk carried a finish_reason
@@ -57,6 +67,24 @@ def sse_event(data: dict[str, Any]) -> bytes:
     return f"data: {payload}\n\n".encode()
 
 
+def _fail(
+    stats: StreamStats,
+    handle: StreamHandle,
+    alias: str,
+    message: str,
+    type: str,
+    code: str | None,
+) -> bytes:
+    """Note the stream as interrupted and return the event telling the client.
+
+    Noted before the event is sent, so it holds even if the client leaves on receiving it.
+    """
+    stats.error_code, stats.error_message = code or type, message
+    message = hide_model_id(message, handle.deployment.model_id, alias)
+    detail = ErrorDetail(message=f"{MID_STREAM_PREFIX}{message}", type=type, code=code)
+    return sse_event(ErrorResponse(error=detail).model_dump())
+
+
 def _events(chunk: dict[str, Any], alias: str, include_usage: bool) -> list[bytes]:
     """The SSE events to send for one upstream chunk."""
     return [sse_event(data) for data in sanitize_chunk(chunk, alias, include_usage)]
@@ -70,34 +98,55 @@ async def stream_chunks(
     stats: StreamStats,
     session_factory: async_sessionmaker[AsyncSession],
     api_key: AuthenticatedKey,
+    messages: list[dict[str, Any]],
 ) -> AsyncGenerator[bytes, None]:
     """Relay sanitized SSE events for ``handle``, always ending with ``[DONE]``.
 
     A mid-stream upstream error or ProviderError ends the stream early, and an upstream
     that stops with neither a finish_reason nor ``[DONE]`` counts as interrupted too.
-    The outcome is noted in ``stats``. On every exit path, including client-disconnect cancellation,
-    the upstream is closed and then usage is recorded once. A generator left suspended
-    must be closed for that to happen: serve it with ``StreamRelayResponse``.
+    Each of these sends one error event before ``[DONE]``; there is no fallback, as output
+    has already started. A cancelled stream sends none: the client is gone.
+
+    The outcome is noted in ``stats``. An interrupted stream without upstream usage is
+    recorded with tokens estimated from ``messages`` and the forwarded text. On every exit
+    path, including client-disconnect cancellation, the upstream is closed and then usage
+    is recorded once. A generator left suspended must be closed for that to happen: serve
+    it with ``StreamRelayResponse``.
     """
     stats.first_chunk_at = handle.first_chunk_at
     try:
         _note_chunk(stats, handle.first_chunk)
         for event in _events(handle.first_chunk, alias, include_usage):
             yield event
+        _note_forwarded(stats, handle.first_chunk)
         try:
             async for chunk in handle.upstream.chunks:
                 _note_chunk(stats, chunk)
-                if "error" in chunk:
-                    stats.error_message = _chunk_error_message(chunk)
+                error = chunk_error(handle.deployment.provider, chunk)
+                if error is not None:
                     _log_stream_failure(request_id, handle, "upstream error chunk")
+                    error_type = gateway_error_from_provider(error).type
+                    yield _fail(
+                        stats, handle, alias, error.message, error_type, UPSTREAM_STREAM_ERROR
+                    )
                     break
                 for event in _events(chunk, alias, include_usage):
                     yield event
+                _note_forwarded(stats, chunk)
             else:
-                _note_upstream_end(stats, request_id, handle)
+                if not _note_upstream_end(stats, request_id, handle):
+                    yield _fail(
+                        stats,
+                        handle,
+                        alias,
+                        MISSING_DONE_MESSAGE,
+                        SERVER_ERROR,
+                        UPSTREAM_STREAM_TRUNCATED,
+                    )
         except ProviderError as err:
-            stats.error_message = err.message
             _log_stream_failure(request_id, handle, str(err))
+            mapped = gateway_error_from_provider(err)
+            yield _fail(stats, handle, alias, err.message, mapped.type, mapped.code)
         yield SSE_DONE
     except (asyncio.CancelledError, GeneratorExit):
         stats.cancelled = True
@@ -106,7 +155,7 @@ async def stream_chunks(
         try:
             await handle.upstream.aclose()
         finally:
-            record = _usage_record(handle, alias, request_id, stats, api_key)
+            record = _usage_record(handle, alias, request_id, stats, api_key, messages)
             await _finish_despite_cancel(_write_usage(session_factory, record))
 
 
@@ -148,9 +197,11 @@ def _usage_record(
     request_id: str,
     stats: StreamStats,
     api_key: AuthenticatedKey,
+    messages: list[dict[str, Any]],
 ) -> UsageRecord:
     """Describe a finished stream; the status is 200 because the response had started."""
-    input_tokens, output_tokens = usage_from_response({"usage": stats.usage})
+    input_tokens, output_tokens, estimated = _token_usage(stats, messages)
+    interrupted = stats.error_message is not None
     return UsageRecord(
         request_id=UUID(request_id),
         api_key_id=api_key.id,
@@ -158,15 +209,27 @@ def _usage_record(
         stream=True,
         status_code=200,
         final_deployment=handle.deployment,
-        error_type=STREAM_INTERRUPTED if stats.error_message is not None else None,
-        error_message=stats.error_message,
+        error_type=STREAM_INTERRUPTED if interrupted else None,
+        error_message=f"{stats.error_code}: {stats.error_message}" if interrupted else None,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         latency_ms=stats.latency_ms(),
         attempts=handle.attempts,
         ttft_ms=stats.ttft_ms(),
         cancelled=stats.cancelled,
+        usage_estimated=estimated,
     )
+
+
+def _token_usage(stats: StreamStats, messages: list[dict[str, Any]]) -> tuple[int, int, bool]:
+    """``(input, output, estimated)``: upstream usage, else estimates if interrupted."""
+    usage = parse_usage(stats.usage)
+    if usage is not None:
+        return *usage, False
+    if stats.error_message is None:  # completed or cancelled
+        return 0, 0, False
+    output = estimate_output_tokens("".join(stats.forwarded_text))
+    return estimate_input_tokens(messages), output, True
 
 
 async def _write_usage(
@@ -193,6 +256,18 @@ def _note_chunk(stats: StreamStats, chunk: dict[str, Any]) -> None:
         stats.finish_seen = True
 
 
+def _note_forwarded(stats: StreamStats, chunk: dict[str, Any]) -> None:
+    """Collect the delta contents of a chunk that has been sent to the client."""
+    choices = chunk.get("choices")
+    if not isinstance(choices, list):
+        return
+    for choice in choices:
+        delta = choice.get("delta") if isinstance(choice, dict) else None
+        content = delta.get("content") if isinstance(delta, dict) else None
+        if isinstance(content, str):
+            stats.forwarded_text.append(content)
+
+
 def _has_finish_reason(chunk: dict[str, Any]) -> bool:
     choices = chunk.get("choices")
     if not isinstance(choices, list):
@@ -200,7 +275,7 @@ def _has_finish_reason(chunk: dict[str, Any]) -> bool:
     return any(isinstance(c, dict) and c.get("finish_reason") is not None for c in choices)
 
 
-def _note_upstream_end(stats: StreamStats, request_id: str, handle: StreamHandle) -> None:
+def _note_upstream_end(stats: StreamStats, request_id: str, handle: StreamHandle) -> bool:
     """Decide whether an upstream that ran out of chunks had actually finished.
 
     Some providers omit ``[DONE]``, so a finish_reason is enough on its own.
@@ -217,13 +292,7 @@ def _note_upstream_end(stats: StreamStats, request_id: str, handle: StreamHandle
     else:
         stats.error_message = MISSING_DONE_MESSAGE
         _log_stream_failure(request_id, handle, MISSING_DONE_MESSAGE)
-
-
-def _chunk_error_message(chunk: dict[str, Any]) -> str:
-    """Extract the message of an upstream ``{"error": ...}`` chunk."""
-    detail = chunk["error"]
-    message = detail.get("message") if isinstance(detail, dict) else None
-    return message if isinstance(message, str) else "Upstream stream error"
+    return stats.completed
 
 
 def _log_stream_failure(request_id: str, handle: StreamHandle, reason: str) -> None:

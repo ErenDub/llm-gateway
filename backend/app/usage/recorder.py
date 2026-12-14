@@ -37,6 +37,7 @@ class UsageRecord:
     attempts: tuple[Attempt, ...]
     ttft_ms: int | None = None
     cancelled: bool = False  # the client disconnected before the stream finished
+    usage_estimated: bool = False  # the tokens are local estimates, not upstream usage
 
 
 def _truncate(value: str, limit: int) -> str:
@@ -53,20 +54,24 @@ def _token_count(value: object) -> int | None:
     return value
 
 
-def usage_from_response(body: dict[str, Any]) -> tuple[int, int]:
-    """Return ``(prompt_tokens, completion_tokens)`` from an upstream body, or ``(0, 0)``.
+def parse_usage(usage: object) -> tuple[int, int] | None:
+    """Return ``(prompt_tokens, completion_tokens)`` of a ``usage`` object, or None.
 
-    Falls back to ``(0, 0)`` if ``usage`` is missing or not an object, or if either
-    field is missing, not a non-negative int, or a bool.
+    None if it is not an object, or if either field is missing, not a non-negative int,
+    or a bool.
     """
-    usage = body.get("usage")
     if not isinstance(usage, dict):
-        return 0, 0
+        return None
     prompt = _token_count(usage.get("prompt_tokens"))
     completion = _token_count(usage.get("completion_tokens"))
     if prompt is None or completion is None:
-        return 0, 0
+        return None
     return prompt, completion
+
+
+def usage_from_response(body: dict[str, Any]) -> tuple[int, int]:
+    """Return the token counts of an upstream body, or ``(0, 0)`` if it has no usable usage."""
+    return parse_usage(body.get("usage")) or (0, 0)
 
 
 def _attempt_error(attempt: Attempt) -> str | None:
@@ -112,6 +117,7 @@ def _build_request_row(record: UsageRecord) -> RequestLog:
         latency_ms=record.latency_ms,
         ttft_ms=record.ttft_ms,
         cancelled=record.cancelled,
+        usage_estimated=record.usage_estimated,
     )
 
 

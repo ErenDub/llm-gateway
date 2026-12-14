@@ -41,6 +41,11 @@ def _envelope(body: dict[str, Any], alias: str, choice_keys: tuple[str, ...]) ->
     }
 
 
+def hide_model_id(message: str, model_id: str, alias: str) -> str:
+    """Replace a deployment's upstream model id in an upstream message with the alias."""
+    return message.replace(model_id, alias)
+
+
 def sanitize_usage(usage: dict[str, Any]) -> dict[str, Any]:
     """Keep only OpenAI token counts; drop cost, cost_details, is_byok and the rest."""
     return _pick(usage, _USAGE_KEYS)

@@ -271,7 +271,39 @@ x-gateway-attempts: 1
 {"error":{"message":"injected: status 400","type":"invalid_request_error","param":null,"code":null}}
 ```
 
-### 6. Remove all faults
+### 6. Cut a stream midway
+
+Replace the primary's fault with a mid-stream one, then stream a reply long enough to be cut
+(`-N` stops curl from buffering the events):
+
+```bash
+curl -s -X PUT http://localhost:8000/admin/faults/fast-chat.gemma \
+  -H "Authorization: Bearer $ADMIN" \
+  -H "Content-Type: application/json" \
+  -d '{"status_code":503,"after_chunks":3}'; echo
+curl -N http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "fast-chat", "stream": true, "max_tokens": 100,
+       "messages": [{"role": "user", "content": "Count from 1 to 30."}]}'
+```
+
+The primary starts answering, then fails after three upstream chunks. You get the content sent so
+far, one error event and `[DONE]` (content events shortened here):
+
+```text
+data: {..."model":"fast-chat","choices":[{"index":0,"delta":{"content":"..."},...}]}
+...
+data: {"error":{"message":"The upstream failed mid-stream: injected: mid-stream failure after 3 chunks","type":"server_error","param":null,"code":"upstream_stream_error"}}
+
+data: [DONE]
+```
+
+The status was already 200, so there is no fallback, although a 503 before the first chunk would
+have moved on. The upstream call is real, and no usage arrives before the cut, so the tokens and
+cost are recorded as estimates.
+
+### 7. Remove all faults
 
 ```bash
 curl -s -X DELETE http://localhost:8000/admin/faults -H "Authorization: Bearer $ADMIN"
@@ -280,20 +312,22 @@ curl -s http://localhost:8000/admin/faults -H "Authorization: Bearer $ADMIN"; ec
 
 The delete prints nothing (204), and the list is now `{"data":[]}`.
 
-### 7. See it in the console
+### 8. See it in the console
 
 Open http://localhost:5173 and log in with the admin token (`echo $ADMIN`).
 
-- **Usage → Recent requests:** the four requests above are listed under the key `dev-shell`, with
+- **Usage → Recent requests:** the five requests above are listed under the key `dev-shell`, with
   their **Served by**, **Status** and **Attempts**. Click a row to see each attempt's deployment,
-  model ID, status and latency. Injected failures carry an **Injected** badge.
+  model ID, status and latency. Attempts that an injected fault failed carry an **Injected** badge.
+  The cut stream shows **Interrupted**, and its token counts are marked **estimated**; its attempt
+  has no badge, because it had started successfully.
 - **Usage → Error rate per provider:** counts every upstream attempt, including fallback tries.
   Switch between **By vendor** and **By deployment**, and turn **Include injected faults** off to
   see real upstream failures only.
 - **Playground:** to watch a fallback live, set the 503 fault from step 3 again, paste your key
   (`echo $KEY`), keep the model on `fast-chat` and send a message. The panel under the reply shows
   **Served by** `fast-chat.qwen-flash`, **2 attempts** and "fell back after 1 failure"; expand
-  **Attempts** for the list. Then repeat step 6 to remove the fault.
+  **Attempts** for the list. Then repeat step 7 to remove the fault.
 
 ## Architecture
 
@@ -352,8 +386,12 @@ Requests rejected at step 2 or 3 are not recorded in usage.
   retryable failure up to that point falls back as above.
 - **Headers come after.** `X-Gateway-Deployment` and `X-Gateway-Attempts` are sent once a
   deployment has produced that chunk.
-- **No fallback after that.** If the stream breaks later, it ends early with `[DONE]` and is
-  recorded as `stream_interrupted`.
+- **No fallback after that.** If the stream breaks later, the client gets one error event, then
+  `[DONE]`, and the request is recorded as `stream_interrupted`. The event is
+  `{"error": {"message", "type", "param": null, "code"}}`, its message starts with
+  `The upstream failed mid-stream: `, and `code` is `upstream_stream_error` (upstream sent an
+  error), `upstream_stream_truncated` (the stream just stopped) or the code a failed request would
+  get, such as `upstream_timeout`. The `openai` SDK raises it as `APIError`.
 - **Usage is recorded in the generator's `finally`**, after the upstream is closed, so it also
   happens when the client disconnects. The gateway always asks upstream for usage, and passes it
   on only if the client set `stream_options.include_usage`.
@@ -491,7 +529,9 @@ Postgres schema is managed with Alembic (`backend/alembic/`). The database URL i
      asked. KodikRouter can send usage on a chunk that also has choices. If the client asked for
      usage, it is sent as a separate chunk with empty `choices`, matching OpenAI's stream format;
      if not, usage is removed and the chunk's choices are kept.
-   - *Trade-off:* a stream that ends before usage arrives is recorded with 0 tokens and 0 cost.
+   - *Trade-off:* a stream that ends before usage arrives has no upstream figures. An interrupted
+     one is estimated (decision 14); a cancelled or completed one is recorded with 0 tokens and
+     0 cost.
 
 7. **Responses are rebuilt from an allowlist.** Upstream-only fields such as `provider`,
    `openrouter_metadata`, `native_finish_reason` and `usage.cost` are dropped, and `model` is set
@@ -543,6 +583,21 @@ Postgres schema is managed with Alembic (`backend/alembic/`). The database URL i
     - *Trade-off:* an XSS bug could read both stored secrets. Types must be regenerated by hand
       (`npm run gen:api`), and completion response types are hand-written.
 
+14. **Mid-stream failures are reported to the client, not retried.** The client keeps the content
+    sent so far, then gets one OpenAI-shaped error event, then `[DONE]`. The event's `code` is
+    `upstream_stream_error` (the upstream sent an error), `upstream_timeout` (the read timed out)
+    or `upstream_stream_truncated` (the stream stopped with neither `finish_reason` nor `[DONE]`);
+    other transport failures use the code a failed request would get, such as
+    `upstream_connection_error`. There is no fallback after the first chunk, and the `openai` SDK
+    raises `APIError` on the event.
+    - *Billing:* upstream usage if it arrived. Otherwise an estimate with tiktoken `o200k_base`,
+      from the input messages and the text actually delivered, marked `usage_estimated`. The HTTP
+      status stays 200, and the request is recorded as `stream_interrupted`.
+    - *Why:* a second deployment can't continue another model's half-finished reply, and ending
+      with a bare `[DONE]` would pass a cut reply off as a whole one.
+    - *Trade-off:* the client has to handle an error after a 200, and an estimated cost can differ
+      from what the upstream bills.
+
 ## Notable libraries
 
 ### Backend
@@ -555,6 +610,7 @@ Postgres schema is managed with Alembic (`backend/alembic/`). The database URL i
 | SQLAlchemy 2.0 (async) + asyncpg | Typed models and queries without blocking the event loop             |
 | Alembic                          | Versioned schema migrations                                          |
 | PyYAML                           | Loads the model catalog                                              |
+| tiktoken                         | Local token estimates when the upstream sends no usage               |
 | uv                               | Locked, reproducible Python environment, locally and in Docker       |
 | pytest, pytest-asyncio           | Test runner with async tests                                         |
 | respx                            | Mocks upstream httpx calls, so tests never reach the real API        |
@@ -593,8 +649,8 @@ use a separate `gateway_test` database. Tests never call the real API: respx moc
 
 | Suite    | Tests                 |
 | -------- | --------------------- |
-| Backend  | 450                   |
-| Frontend | 340, in 27 test files |
+| Backend  | 561                   |
+| Frontend | 344, in 27 test files |
 
 Covered:
 
@@ -650,6 +706,23 @@ Both kinds of auth use `Authorization: Bearer <token>`: **API key** is a gateway
 The usage and request log endpoints accept `from`, `to`, `tz`, `api_key_id` and `model` filters.
 Full request and response schemas are at http://localhost:8000/docs.
 
+A fault body takes `status_code` (400-599) or `"timeout": true`, plus optional `delay_ms`, `times`
+and `after_chunks`. The `FAULTS` setting takes the same fields.
+
+**Mid-stream faults (`after_chunks`, 1 or more).** A streaming request calls the real upstream
+(so it is billed), receives that many upstream chunks, then fails as if the upstream had sent an
+error with `status_code`, or as if the read had timed out. For example:
+`{"status_code": 503, "after_chunks": 3}`.
+
+- Output has already started, so there is no retry or fallback, whatever the code. The stream ends
+  with an error event and `[DONE]`, and the request is recorded as 200 with `error_type`
+  `stream_interrupted`.
+- **Non-streaming requests ignore these faults,** and they do not count against `times`.
+- A streaming request uses up one of `times` even if the upstream ends before N chunks (the fault
+  then never fires) or fails on its own first.
+- The attempt itself is recorded as successful, so the console shows no **Injected** badge and the
+  provider error rate does not count it, as with a real mid-stream failure.
+
 ## What's done / what's not
 
 ### Core requirements
@@ -689,13 +762,13 @@ Deliverables:
 | Extra                  | Status   | What is in the code                                                                 |
 | ---------------------- | -------- | ----------------------------------------------------------------------------------- |
 | Cancellation           | Partial  | Streams close the upstream and are recorded as cancelled; non-streaming calls run on |
-| Mid-stream failure     | Partial  | Recorded as `stream_interrupted`; no error event reaches the client                 |
+| Mid-stream failure     | ✅ Done  | Error event, then `[DONE]`; recorded as `stream_interrupted`, with estimated tokens if no usage arrived |
 | Price sync             | Not done | Prices are copied by hand                                                           |
 | Circuit breaker        | Not done |                                                                                     |
 | Rate limits & budgets  | Not done |                                                                                     |
 | Routing strategies     | Not done | Catalog order only                                                                  |
 | Caching                | Not done |                                                                                     |
-| Token estimation       | Not done | The `usage_estimated` column exists but is never set                                |
+| Token estimation       | Partial  | Used for interrupted streams; not yet for cancelled streams or completed streams without usage |
 | Tool calling           | Not done | `tools` and `tool_choice` are dropped                                               |
 | Second provider        | Not done | The provider interface and registry are ready; only KodikRouter is registered       |
 | Operations             | Partial  | CI and request IDs on all responses done; no JSON logs, Prometheus or load test     |
@@ -713,9 +786,13 @@ Deliverables:
   - A non-streaming request runs to completion when the client disconnects and is recorded with
     full tokens and cost.
   - Whether KodikRouter stops generating or billing when the connection closes is not verified.
-- **Mid-stream upstream errors are silent.** The stream ends with `[DONE]` and is recorded as
-  `stream_interrupted`, but no error event is sent to the client yet.
-- **Streams without a usage chunk record 0 tokens.** There is no estimation.
+- **Mid-stream error events pass on the upstream's own message,** with the deployment's model ID
+  replaced by the alias. Unlike errors before the stream, it is not swapped for a fixed message.
+- **Token estimates are approximate.** The upstream models use their own tokenizers, not
+  `o200k_base`. Images, audio, reasoning and tool calls are not counted. If the encoding can't be
+  loaded, a rough four characters per token is used.
+- **Estimates cover interrupted streams only.** A completed or cancelled stream without usage
+  still records 0 tokens.
 - **Prices are estimates,** copied by hand from KodikRouter's catalog.
 - **SDK retries stack on gateway fallback.** The `openai` SDK retries 429 and 5xx responses by
   default (`max_retries=2`), and each retry runs the gateway's whole fallback chain again. With
@@ -732,15 +809,14 @@ Deliverables:
 
 In priority order:
 
-1. Send an error event when a stream fails midway.
-2. Estimate tokens for cancelled and interrupted streams, and cancel non-streaming upstream calls
-   when the client leaves.
-3. Add a total deadline per request.
-4. Sync prices from KodikRouter's catalog.
-5. Add a circuit breaker with a deployment health view.
-6. Add per-key rate limits and budgets, enforced atomically.
-7. Move fault and breaker state to Redis, so that workers share it.
-8. Add structured logs, metrics and CI.
+1. Estimate tokens for cancelled streams and for completed streams without usage, and cancel
+   non-streaming upstream calls when the client leaves.
+2. Add a total deadline per request.
+3. Sync prices from KodikRouter's catalog.
+4. Add a circuit breaker with a deployment health view.
+5. Add per-key rate limits and budgets, enforced atomically.
+6. Move fault and breaker state to Redis, so that workers share it.
+7. Add structured logs, metrics and CI.
 
 ## How I used AI tools
 

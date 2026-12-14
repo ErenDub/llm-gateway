@@ -1,9 +1,10 @@
 import type { RequestDetail } from '@/api/client'
 import type { ChatCompletionChunk } from '@/api/stream'
 import { Skeleton } from '@/ui/primitives/skeleton'
-import { formatCost, formatMs, formatTokens } from '@/lib/format'
+import { formatCost, formatMs } from '@/lib/format'
 import type { UsageRecord } from '@/lib/playground/usageRecord'
 import { Stat } from '@/ui/Stat'
+import { TokenCount } from '@/ui/TokenCount'
 
 export interface StatsProps {
   record: UsageRecord
@@ -24,8 +25,14 @@ export function Stats(props: StatsProps) {
     record ? format(record) : PENDING
   const input = record?.input_tokens ?? usage?.prompt_tokens
   const output = record?.output_tokens ?? usage?.completion_tokens
+  // The stream's own counts come from the upstream, so only a record's can be estimates.
+  const estimated = record?.usage_estimated ?? false
   const tokens = (count: number | undefined) =>
-    count === undefined ? PENDING : formatTokens(count)
+    count === undefined ? (
+      PENDING
+    ) : (
+      <TokenCount count={count} estimated={estimated} />
+    )
 
   return (
     <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">

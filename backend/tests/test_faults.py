@@ -43,6 +43,8 @@ def _injector(fault: Fault) -> FaultInjector:
         pytest.param({"status_code": 600}, id="status-600"),
         pytest.param({"status_code": 503, "delay_ms": 30_001}, id="delay-30001"),
         pytest.param({"status_code": 503, "times": 0}, id="times-0"),
+        pytest.param({"status_code": 503, "after_chunks": 0}, id="after-chunks-0"),
+        pytest.param({"status_code": None, "after_chunks": 1}, id="after-chunks-alone"),
     ],
 )
 def test_invalid_fault_is_rejected(fields: dict[str, Any]) -> None:
@@ -85,3 +87,28 @@ async def test_delay_is_slept_in_seconds(monkeypatch: pytest.MonkeyPatch) -> Non
     await _injected_error(_injector(Fault(status_code=503, delay_ms=250)))
 
     sleep.assert_awaited_once_with(0.25)
+
+
+async def test_non_streaming_check_ignores_a_mid_stream_fault() -> None:
+    fault = Fault(status_code=503, after_chunks=2, times=1, delay_ms=250)
+    injector = _injector(fault)
+
+    assert await injector.check(DEPLOYMENT, "request-1") is None
+
+    assert injector.list() == {DEPLOYMENT.name: fault}
+
+
+async def test_streaming_check_claims_a_mid_stream_fault_without_raising() -> None:
+    fault = Fault(status_code=503, after_chunks=2, times=1)
+    injector = _injector(fault)
+
+    assert await injector.check(DEPLOYMENT, "request-1", streaming=True) == fault
+
+    assert injector.list() == {}
+
+
+async def test_streaming_check_still_raises_a_fault_without_after_chunks() -> None:
+    injector = _injector(Fault(status_code=503))
+
+    with pytest.raises(ProviderError):
+        await injector.check(DEPLOYMENT, "request-1", streaming=True)

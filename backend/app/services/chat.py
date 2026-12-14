@@ -25,7 +25,7 @@ from app.routing import (
 )
 from app.routing.types import StreamHandle
 from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse
-from app.services.sanitize import sanitize_completion
+from app.services.sanitize import hide_model_id, sanitize_completion
 from app.usage import UsageRecord, safe_record_usage, usage_from_response
 
 MALFORMED_RESPONSE_MESSAGE = "Malformed response from upstream"
@@ -57,7 +57,7 @@ def gateway_error_from_routing(exc: RoutingFailed, alias: str) -> GatewayError:
     error = gateway_error_from_provider(exc.error)
     if exc.attempts and exc.error.status_code in PASSTHROUGH_STATUSES:
         model_id = exc.attempts[-1].model_id
-        error.message = error.message.replace(model_id, alias)
+        error.message = hide_model_id(error.message, model_id, alias)
     error.headers = {**(error.headers or {}), **_attempts_headers(exc.attempts)}
     return error
 

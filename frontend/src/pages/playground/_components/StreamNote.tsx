@@ -35,7 +35,12 @@ export function StreamNote({ status, error, requestId }: StreamNoteProps) {
       <AlertTitle>The stream ended unexpectedly</AlertTitle>
       {(error || record?.error_type) && (
         <AlertDescription>
-          {error && <p>{error.message}</p>}
+          {error && (
+            <p>
+              {error.message}
+              {error.code && ` (${error.code})`}
+            </p>
+          )}
           {record?.error_type && (
             <p>
               Recorded as <code>{record.error_type}</code>

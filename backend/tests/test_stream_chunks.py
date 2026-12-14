@@ -28,6 +28,7 @@ from tests.helpers import CreateApiKey
 ALIAS = "test-chat"
 DEPLOYMENT = load_catalog(TEST_CATALOG_PATH).get(ALIAS).deployments[0]
 INTERRUPTED = "stream_interrupted"
+MESSAGES: list[dict[str, Any]] = [{"role": "user", "content": "Say hello to the gateway"}]
 
 
 @pytest.fixture
@@ -77,6 +78,7 @@ class Relay:
             self.stats,
             self._session_factory,
             self._api_key,
+            MESSAGES,
         )
 
     async def run(self, steps: Sequence[FakeStep], include_usage: bool = False) -> list[bytes]:
@@ -124,22 +126,24 @@ async def _only_row(db_session: AsyncSession, relay: Relay) -> RequestLog:
 
 
 @pytest.mark.parametrize(
-    ("failure", "message"),
+    ("failure", "message", "code"),
     [
         pytest.param(
             {"error": {"code": 502, "message": "upstream broke"}},
             "upstream broke",
+            "upstream_stream_error",
             id="b1-error-chunk",
         ),
         pytest.param(
             ProviderError(provider="fake", kind="timeout", message="read timeout"),
             "read timeout",
+            "upstream_timeout",
             id="b2-read-timeout",
         ),
     ],
 )
-async def test_mid_stream_failure_ends_the_stream_as_interrupted(
-    relay: Relay, db_session: AsyncSession, failure: FakeStep, message: str
+async def test_mid_stream_failure_sends_one_error_event_then_done(
+    relay: Relay, db_session: AsyncSession, failure: FakeStep, message: str, code: str
 ) -> None:
     content = make_stream(["Hel", "lo"])[:2]
     never_relayed = make_stream(["late"])[0]
@@ -147,11 +151,22 @@ async def test_mid_stream_failure_ends_the_stream_as_interrupted(
     events = await relay.run([*content, failure, never_relayed])
 
     assert events[-1] == SSE_DONE
-    assert _contents(events[:-1]) == ["Hel", "lo"]
+    assert _contents(events[:-2]) == ["Hel", "lo"]
+    assert _payload(events[-2]) == {
+        "error": {
+            "message": f"The upstream failed mid-stream: {message}",
+            "type": "server_error",
+            "param": None,
+            "code": code,
+        }
+    }
     assert relay.upstream.close_count == 1
     assert (relay.stats.error_message, relay.stats.cancelled) == (message, False)
     row = await _only_row(db_session, relay)
-    assert (row.error_type, row.error_message, row.cancelled) == (INTERRUPTED, message, False)
+    assert (row.error_type, row.error_message) == (INTERRUPTED, f"{code}: {message}")
+    assert (row.cancelled, row.usage_estimated) == (False, True)
+    assert row.input_tokens > 0 and row.output_tokens > 0
+    assert row.cost > 0
 
 
 @pytest.mark.parametrize(
@@ -169,6 +184,7 @@ async def test_closing_the_relay_records_a_cancelled_request(
 
     assert [event async for event in agen] == []
     assert SSE_DONE not in events
+    assert not any("error" in _payload(event) for event in events)
     assert relay.upstream.close_count == 1
     assert relay.stats.cancelled is True
     row = await _only_row(db_session, relay)
@@ -251,10 +267,11 @@ async def test_cancel_while_waiting_on_upstream_closes_it_and_records(
 ) -> None:
     hang = Hang()
     agen = await relay.start([*make_stream(["Hi"])[:1], hang])
+    events: list[bytes] = []
 
     async def _consume() -> None:
-        async for _ in agen:
-            pass
+        async for event in agen:
+            events.append(event)
 
     # A cancel scope, as Starlette uses on disconnect: every later await is cancelled too.
     async with anyio.create_task_group() as group:
@@ -264,6 +281,7 @@ async def test_cancel_while_waiting_on_upstream_closes_it_and_records(
         group.cancel_scope.cancel()
     await asyncio.gather(*streaming._pending_writes)
 
+    assert _contents(events) == ["Hi"]  # no error event
     assert relay.upstream.close_count == 1
     assert relay.stats.cancelled is True
     row = await _only_row(db_session, relay)

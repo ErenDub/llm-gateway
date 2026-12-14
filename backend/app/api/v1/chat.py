@@ -71,6 +71,13 @@ async def _stream_response(
         ATTEMPTS_HEADER: str(len(handle.attempts)),
     }
     relay = stream_chunks(
-        handle, request.model, include_usage, request_id, stats, session_factory, api_key
+        handle,
+        request.model,
+        include_usage,
+        request_id,
+        stats,
+        session_factory,
+        api_key,
+        request.to_upstream_payload()["messages"],
     )
     return StreamRelayResponse(relay, stats, headers)

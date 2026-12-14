@@ -145,4 +145,29 @@ describe('RequestsTable', () => {
 
     expect(onSelect).not.toHaveBeenCalled()
   })
+
+  it('marks estimated token counts and explains them', async () => {
+    const { cells } = renderRow({
+      input_tokens: 1234,
+      output_tokens: 56,
+      usage_estimated: true,
+      error_type: 'stream_interrupted',
+    })
+
+    expect(cells[4].textContent).toContain('Interrupted')
+    expect(cells[5].textContent).toBe('≈1,234 / ≈56 estimated')
+
+    fireEvent.focus(within(cells[5]).getByText('estimated'))
+
+    const tooltip = await screen.findByRole('tooltip')
+    expect(tooltip.textContent).toBe(
+      'No usage from the upstream; tokens estimated with tiktoken',
+    )
+  })
+
+  it('does not mark counts the upstream reported', () => {
+    const { cells } = renderRow({ input_tokens: 1234, output_tokens: 56 })
+
+    expect(cells[5].textContent).toBe('1,234 / 56')
+  })
 })

@@ -141,6 +141,70 @@ async def test_single_use_fault_only_affects_the_first_request(
     _assert_served_by(second, PRIMARY_DEPLOYMENT, attempts=1)
 
 
+@pytest.mark.parametrize(
+    ("fault", "code", "message"),
+    [
+        pytest.param(
+            Fault(status_code=503, after_chunks=2),
+            "upstream_stream_error",
+            "injected: mid-stream failure after 2 chunks",
+            id="status",
+        ),
+        pytest.param(
+            Fault(status_code=None, timeout=True, after_chunks=2),
+            "upstream_timeout",
+            "injected: timeout after 2 chunks",
+            id="timeout",
+        ),
+    ],
+)
+async def test_mid_stream_fault_cuts_the_stream_without_fallback(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    db_session: AsyncSession,
+    faults: FaultInjector,
+    respx_mock: respx.MockRouter,
+    fault: Fault,
+    code: str,
+    message: str,
+) -> None:
+    faults.set(PRIMARY_DEPLOYMENT, fault)
+    stream = sse_response(make_stream(TEXTS, usage=(11, 7)))
+    upstream = mock_chat_upstream(respx_mock, {PRIMARY: stream})
+
+    resp = await client.post(ENDPOINT, json={**REQUEST, "stream": True}, headers=auth_headers)
+
+    _assert_served_by(resp, PRIMARY_DEPLOYMENT, attempts=1)
+    events, done_seen, after_done = parse_sse(resp.text)
+    assert done_seen and not after_done
+    *chunks, last = events
+    assert [c["delta"]["content"] for chunk in chunks for c in chunk["choices"]] == TEXTS
+    assert last["error"]["code"] == code
+    assert last["error"]["message"] == f"The upstream failed mid-stream: {message}"
+    assert upstream.calls_for(PRIMARY) == 1
+    row = await _only_request(db_session, resp)
+    assert (row.status_code, row.error_type) == (200, "stream_interrupted")
+    assert row.error_message == f"{code}: {message}"
+    [attempt] = await _attempts(db_session, row.id)
+    assert (attempt.deployment, attempt.status_code) == (PRIMARY_DEPLOYMENT, 200)
+
+
+async def test_non_streaming_request_ignores_a_mid_stream_fault(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    faults: FaultInjector,
+    respx_mock: respx.MockRouter,
+) -> None:
+    fault = Fault(status_code=503, after_chunks=1, times=1)
+    faults.set(PRIMARY_DEPLOYMENT, fault)
+    mock_chat_upstream(respx_mock, {PRIMARY: ok_response()})
+
+    resp = await client.post(ENDPOINT, json=REQUEST, headers=auth_headers)
+
+    _assert_served_by(resp, PRIMARY_DEPLOYMENT, attempts=1)
+    assert faults.list() == {PRIMARY_DEPLOYMENT: fault}
+
+
 # --- FAULTS setting --------------------------------------------------------------
 
 

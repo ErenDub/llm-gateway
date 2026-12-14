@@ -899,6 +899,15 @@ describe('UsagePage request details', () => {
     expect(writeText).toHaveBeenCalledExactlyOnceWith(REQUEST_ID)
   })
 
+  it('marks estimated token counts', async () => {
+    serveDetail({ usage_estimated: true })
+    openPage()
+    await screen.findByRole('dialog', { name: 'fast-chat' })
+
+    expect(fact('Input tokens')).toBe('≈1,234 estimated')
+    expect(fact('Output tokens')).toBe('≈56 estimated')
+  })
+
   it('shows the time to first token of a stream', async () => {
     serveDetail({ stream: true, ttft_ms: 90, cancelled: true })
     openPage()

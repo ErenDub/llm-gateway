@@ -238,6 +238,44 @@ describe('streaming', () => {
     expect(output().textContent).toBe('Hello there')
   })
 
+  it('keeps the partial text when the stream ends with an error event', async () => {
+    const reply = streamReply()
+    const message = 'The upstream failed mid-stream: The read timed out'
+    overrideHandlers(
+      http.get(REQUEST_URL, () =>
+        HttpResponse.json({
+          ...requestDetail(),
+          stream: true,
+          error_type: 'stream_interrupted',
+          usage_estimated: true,
+        }),
+      ),
+    )
+    await renderReady()
+    click('Send')
+
+    // No [DONE] after it: the reader closes the stream on reading the error.
+    await reply.send(...FIRST_TOKENS, {
+      error: {
+        message,
+        type: 'server_error',
+        param: null,
+        code: 'upstream_timeout',
+      },
+    })
+
+    expect(
+      await screen.findByText(`${message} (upstream_timeout)`),
+    ).toBeTruthy()
+    expect(screen.getByText('The stream ended unexpectedly')).toBeTruthy()
+    expect(output().textContent).toBe('Hello there')
+    // The meta panel still loads the record.
+    expect(await screen.findByText('$0.00001568')).toBeTruthy()
+    expect(stat('Input tokens')).toBe('≈1,234 estimated')
+    expect(stat('Output tokens')).toBe('≈56 estimated')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
+  })
+
   it('shows a rejected key as an error, not as a stream', async () => {
     overrideHandlers(
       http.post(CHAT_URL, () =>

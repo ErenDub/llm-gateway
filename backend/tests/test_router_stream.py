@@ -12,7 +12,8 @@ from app.api.errors import GatewayError
 from app.catalog import Catalog, load_catalog
 from app.providers import ProviderError
 from app.providers.registry import KODIKROUTER, ProviderRegistry
-from app.routing import Router, RoutingFailed
+from app.routing import Fault, FaultInjector, Router, RoutingFailed
+from app.routing.types import StreamHandle
 from tests.conftest import TEST_CATALOG_PATH
 from tests.fakes import FakeProvider, FakeStreamOutcome, Hang, make_stream
 from tests.test_router import (
@@ -241,3 +242,71 @@ async def test_a12_unknown_alias_is_model_not_found_without_calls(catalog: Catal
     assert (exc_info.value.status_code, exc_info.value.code) == (404, "model_not_found")
     assert provider.calls == []
     assert provider.streams == []
+
+
+# --- Mid-stream fault injection (after_chunks) ------------------------------------
+
+PRIMARY_DEPLOYMENT = CHAT_DEPLOYMENTS[0][0]
+
+
+async def open_faulted(
+    catalog: Catalog, fault: Fault, steps: list[dict[str, Any]]
+) -> tuple[StreamHandle, FakeProvider]:
+    """Open a stream on the primary with ``fault`` active on it."""
+    router, provider = make_router(catalog, [steps])
+    router.faults = FaultInjector()
+    router.faults.set(PRIMARY_DEPLOYMENT, fault)
+    handle = await router.open_stream("test-chat", PAYLOAD, REQUEST_ID)
+    return handle, provider
+
+
+async def read_all(handle: StreamHandle) -> list[dict[str, Any]]:
+    return [handle.first_chunk] + [chunk async for chunk in handle.upstream.chunks]
+
+
+@pytest.mark.parametrize("after", [1, 2, len(CHUNKS)])
+async def test_status_fault_replaces_the_stream_after_n_chunks(
+    catalog: Catalog, after: int
+) -> None:
+    handle, provider = await open_faulted(
+        catalog, Fault(status_code=429, after_chunks=after), CHUNKS
+    )
+
+    chunks = await read_all(handle)
+
+    message = f"injected: mid-stream failure after {after} chunks"
+    assert chunks == [*CHUNKS[:after], {"error": {"code": 429, "message": message}}]
+    # Output has started, so the retryable code causes no fallback.
+    assert_attempts(handle.attempts, [OK], CHAT_DEPLOYMENTS)
+    assert_calls(provider, 1)
+
+
+async def test_timeout_fault_raises_a_read_timeout_after_n_chunks(catalog: Catalog) -> None:
+    fault = Fault(status_code=None, timeout=True, after_chunks=2)
+    handle, _ = await open_faulted(catalog, fault, CHUNKS)
+    received: list[dict[str, Any]] = []
+
+    with pytest.raises(ProviderError) as exc_info:
+        async for chunk in handle.upstream.chunks:
+            received.append(chunk)
+
+    assert received == CHUNKS[1:2]
+    error = exc_info.value
+    assert (error.provider, error.kind, error.status_code) == (KODIKROUTER, "timeout", None)
+    assert error.message == "injected: timeout after 2 chunks"
+
+
+async def test_fault_beyond_the_end_of_the_stream_never_fires(catalog: Catalog) -> None:
+    fault = Fault(status_code=503, after_chunks=len(CHUNKS) + 1)
+    handle, _ = await open_faulted(catalog, fault, CHUNKS)
+
+    assert await read_all(handle) == CHUNKS
+    assert handle.upstream.done_seen
+
+
+async def test_closing_a_faulted_stream_closes_the_upstream(catalog: Catalog) -> None:
+    handle, provider = await open_faulted(catalog, Fault(status_code=503, after_chunks=2), CHUNKS)
+
+    await handle.upstream.aclose()
+
+    assert provider.streams[0].closed

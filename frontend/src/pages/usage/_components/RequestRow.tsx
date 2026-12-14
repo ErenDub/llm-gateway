@@ -3,6 +3,7 @@ import type { KeyboardEvent } from 'react'
 import type { Schema } from '@/api/client'
 import { formatCost, formatMs, formatTokens } from '@/lib/format'
 import { TableCell, TableRow } from '@/ui/primitives/table'
+import { EstimatedBadge } from '@/ui/EstimatedBadge'
 import { RequestStatusBadge } from '@/ui/RequestStatusBadge'
 
 import { AttemptsCount } from './AttemptsCount'
@@ -47,8 +48,15 @@ export function RequestRow({ request, onSelect }: RequestRowProps) {
         </span>
       </TableCell>
       <TableCell>
-        {formatTokens(request.input_tokens)} /{' '}
-        {formatTokens(request.output_tokens)}
+        {formatTokens(request.input_tokens, request.usage_estimated)} /{' '}
+        {formatTokens(request.output_tokens, request.usage_estimated)}
+        {/* One badge for the pair: they are estimated together. */}
+        {request.usage_estimated && (
+          <>
+            {' '}
+            <EstimatedBadge />
+          </>
+        )}
       </TableCell>
       <TableCell>{formatCost(request.cost)}</TableCell>
       <TableCell>{formatMs(request.latency_ms)}</TableCell>

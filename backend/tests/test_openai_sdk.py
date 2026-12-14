@@ -261,23 +261,23 @@ async def test_stream_raises_status_error_when_every_deployment_fails(
     assert len(upstream.payloads) == 3
 
 
-async def test_commit16_policy_mid_stream_error_ends_stream_without_exception(
+async def test_mid_stream_error_raises_api_error_after_the_first_chunks(
     sdk: openai.AsyncOpenAI, respx_mock: respx.MockRouter
 ) -> None:
-    """Current policy, to be refined: a mid-stream failure silently truncates the stream.
-
-    The caller's only hint is that no chunk carries a finish_reason. There is no fallback,
-    because output has already reached the client.
-    """
     content = make_stream(TEXTS)[: len(TEXTS)]
     error = {"error": {"code": 503, "message": "upstream said 503"}}
     upstream = mock_chat_upstream(respx_mock, {PRIMARY: sse_response([*content, error])})
+    chunks: list[ChatCompletionChunk] = []
 
     stream = await sdk.chat.completions.create(model=ALIAS, messages=MESSAGES, stream=True)
-    chunks = [chunk async for chunk in stream]
+    with pytest.raises(openai.APIError) as caught:
+        async for chunk in stream:
+            chunks.append(chunk)
 
     assert _deltas(chunks) == TEXTS
-    assert set(_finish_reasons(chunks)) == {None}
+    assert "mid-stream" in caught.value.message
+    assert caught.value.code == "upstream_stream_error"
+    # No fallback: output had already reached the client.
     assert len(upstream.payloads) == 1
 
 

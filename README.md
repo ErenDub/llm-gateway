@@ -656,7 +656,7 @@ Backend:
 - [x] KodikRouter upstream with async httpx, behind a provider interface
 - [x] Gateway-side fallback with the retry rules, and `X-Gateway-Deployment`
 - [x] API keys: hashed, shown once, Bearer auth; admin create, list and revoke
-- [x] Usage and `Decimal` cost per request and attempt, with a usage API
+- [ ] Usage and `Decimal` cost per request and attempt, with a usage API (partial: requests rejected by authentication or body validation are not recorded, and a failed database write loses the record)
 - [x] Errors in the OpenAI format
 - [x] Fault injection
 - [x] Postgres with Alembic migrations
@@ -713,7 +713,9 @@ Deliverables:
   three deployments, one call can become up to nine upstream attempts, recorded as three
   requests. Pass `max_retries=0` to the client to leave retrying to the gateway.
 - **One shared admin token, no roles,** and the console keeps it in `localStorage`.
-- **Requests rejected before routing are not recorded** (invalid body, missing or invalid key).
+- **Requests rejected by validation are not recorded** (invalid body, such as empty `messages`), even with a valid key, because FastAPI validates the body before the handler runs. Next step: validate inside the handler, after authentication, and record a 400.
+- **Unauthenticated requests are not recorded,** as there is no key to attribute them to. They are visible only in the application logs (uvicorn's access log).
+- **Recording is fail-open.** If the database write fails, the response still succeeds and the record is lost (logged at ERROR with the request ID).
 - **The provider error rate groups by vendor prefix,** because there is a single upstream provider.
 
 ## Next steps

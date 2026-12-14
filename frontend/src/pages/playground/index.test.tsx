@@ -328,7 +328,7 @@ describe('Sending', () => {
     const [, failed, served] = within(list).getAllByRole('row', {
       hidden: true,
     })
-    expect(failed.textContent).toContain('injected: status 503')
+    expect(failed.textContent).toContain('Injectedhttp: status 503')
     expect(failed.className).toContain('text-destructive')
     expect(served.className).not.toContain('text-destructive')
   })

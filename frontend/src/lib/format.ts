@@ -37,6 +37,35 @@ export function formatDateTime(iso: string | null | undefined): string {
   return Number.isNaN(date.getTime()) ? iso : dateTimeFormat.format(date)
 }
 
+const clockFormat = new Intl.DateTimeFormat('en-US', {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+})
+
+/** The local time, with the date too unless it is today. */
+export function formatRequestTime(iso: string, now: Date = new Date()): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  const time = clockFormat.format(date)
+  if (date.toDateString() === now.toDateString()) return time
+  const day = new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: date.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+  })
+  return `${day.format(date)}, ${time}`
+}
+
+/** An error rate above this is worth a warning. */
+export const HIGH_ERROR_RATE = 0.05
+
+/** A fraction as a percentage with one decimal: 0.075 -> "7.5%". */
+export function formatPercent(rate: number): string {
+  return `${(rate * 100).toFixed(1)}%`
+}
+
 export function formatMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return EMPTY
   if (ms < 1000) return `${Math.round(ms)} ms`

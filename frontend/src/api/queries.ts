@@ -15,7 +15,9 @@ import {
   type ChatCompletionRequest,
   type CreatedApiKey,
   type CreateKeyRequest,
+  type ProviderStats,
   type RequestDetail,
+  type RequestList,
   type UsageResponse,
 } from './client'
 import type { operations } from './schema'
@@ -25,10 +27,19 @@ const DETAIL_POLL_MS = 300
 const DETAIL_LOOKUPS = 7
 const USAGE_REFETCH_MS = 30_000
 
+/** Keeps the last result on screen while loading; a hidden tab does not poll. */
+const LIVE_QUERY = {
+  placeholderData: keepPreviousData,
+  refetchInterval: USAGE_REFETCH_MS,
+  refetchIntervalInBackground: false,
+} as const
+
 export const queryKeys = {
   keys: ['admin', 'keys'],
   catalog: ['admin', 'catalog'],
   usage: ['admin', 'usage'],
+  providers: ['admin', 'usage', 'providers'],
+  requestList: ['admin', 'requests', 'list'],
   request: (id: string | null) => ['admin', 'requests', id] as const,
 } as const
 
@@ -102,7 +113,6 @@ export interface UsageParams {
   groupBy?: UsageQuery['group_by']
 }
 
-/** Keeps the last result on screen while another range loads. */
 export function useUsage({ from, to, tz, groupBy = 'day' }: UsageParams) {
   const params = { from, to, tz, group_by: groupBy }
   return useQuery({
@@ -112,10 +122,88 @@ export function useUsage({ from, to, tz, groupBy = 'day' }: UsageParams) {
       return (await apiFetch<UsageResponse>(path, { auth: 'admin', signal }))
         .data
     },
-    placeholderData: keepPreviousData,
-    refetchInterval: USAGE_REFETCH_MS,
-    // A hidden tab does not poll.
-    refetchIntervalInBackground: false,
+    ...LIVE_QUERY,
+  })
+}
+
+/** The query string of the parameters that have a value. */
+function queryString(
+  params: Record<string, string | number | boolean | null | undefined>,
+): string {
+  const search = new URLSearchParams()
+  for (const [name, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null) search.set(name, String(value))
+  }
+  return search.toString()
+}
+
+async function getAdmin<T>(path: string, signal: AbortSignal): Promise<T> {
+  return (await apiFetch<T>(path, { auth: 'admin', signal })).data
+}
+
+type RequestsQuery = NonNullable<
+  operations['get_requests_admin_requests_get']['parameters']['query']
+>
+
+export type RequestStatus = NonNullable<RequestsQuery['status']>
+
+export interface RequestsParams extends Pick<
+  UsageParams,
+  'from' | 'to' | 'tz'
+> {
+  apiKeyId?: NonNullable<RequestsQuery['api_key_id']>
+  model?: NonNullable<RequestsQuery['model']>
+  status?: RequestStatus
+  limit: NonNullable<RequestsQuery['limit']>
+  offset: NonNullable<RequestsQuery['offset']>
+}
+
+export function useRequests(options: RequestsParams) {
+  const { from, to, tz, apiKeyId, model, status, limit, offset } = options
+  const params = {
+    from,
+    to,
+    tz,
+    api_key_id: apiKeyId,
+    model,
+    status,
+    limit,
+    offset,
+  } satisfies RequestsQuery
+  return useQuery({
+    queryKey: [...queryKeys.requestList, params],
+    queryFn: ({ signal }) =>
+      getAdmin<RequestList>(`/admin/requests?${queryString(params)}`, signal),
+    ...LIVE_QUERY,
+  })
+}
+
+type ProviderStatsQuery = NonNullable<
+  operations['get_usage_providers_admin_usage_providers_get']['parameters']['query']
+>
+
+export interface ProviderStatsParams extends Pick<
+  UsageParams,
+  'from' | 'to' | 'tz'
+> {
+  includeInjected: NonNullable<ProviderStatsQuery['include_injected']>
+}
+
+export function useProviderStats(options: ProviderStatsParams) {
+  const { from, to, tz, includeInjected } = options
+  const params = {
+    from,
+    to,
+    tz,
+    include_injected: includeInjected,
+  } satisfies ProviderStatsQuery
+  return useQuery({
+    queryKey: [...queryKeys.providers, params],
+    queryFn: ({ signal }) => {
+      const path = `/admin/usage/providers?${queryString(params)}`
+      return getAdmin<ProviderStats>(path, signal)
+    },
+    ...LIVE_QUERY,
   })
 }
 

@@ -40,7 +40,7 @@ const injected = (no: number) => ({
   provider: 'kodikrouter',
   model_id: `vendor/d${no}`,
   status_code: 503,
-  error: 'injected: status 503',
+  error: 'http: injected: status 503',
   latency_ms: 1,
   created_at: '2026-01-01T00:00:00Z',
 })
@@ -144,7 +144,7 @@ describe('ChatErrorPanel', () => {
 
     const summary = await screen.findByText('Attempts')
     expect(summary.closest('details')!.open).toBe(true)
-    expect(screen.getAllByText('injected: status 503')).toHaveLength(3)
+    expect(screen.getAllByText('Injected')).toHaveLength(3)
   })
 
   it('keeps the admin signed in after a 401 on the playground key', async () => {

@@ -42,7 +42,7 @@ function attempt(no: number, name: string, error: string | null): Attempt {
   }
 }
 
-const FAILED = attempt(1, 'gemma', 'injected: status 503')
+const FAILED = attempt(1, 'gemma', 'http: injected: status 503')
 const SERVED = attempt(2, 'qwen', null)
 
 function detail(overrides: Partial<RequestDetail> = {}): RequestDetail {
@@ -150,7 +150,7 @@ describe('ResponseMeta after a success', () => {
       summary.closest('details')!,
     ).getAllByRole('row', { hidden: true })
 
-    expect(failed.textContent).toContain('injected: status 503')
+    expect(failed.textContent).toContain('Injectedhttp: status 503')
     expect(failed.textContent).toContain('vendor-gemma/gemma-model')
     expect(failed.textContent).toContain('10 ms')
     expect(failed.className).toContain('text-destructive')

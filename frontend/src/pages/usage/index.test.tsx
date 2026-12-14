@@ -12,8 +12,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Schema, UsageResponse } from '@/api/client'
 import { apiBaseUrl } from '@/config'
 import { addDays, browserTimeZone, daysBetweenInclusive } from '@/lib/dates'
+import { formatDateTime, formatRequestTime } from '@/lib/format'
 import { stubChartSize } from '@/test/chartSize'
-import { errorResponse } from '@/test/handlers'
+import {
+  apiKey,
+  CATALOG,
+  errorResponse,
+  gateway,
+  PROVIDERS_URL,
+  REQUEST_ID,
+  REQUEST_URL,
+  requestDetail,
+  requestItem,
+  REQUESTS_URL,
+} from '@/test/handlers'
 import { stubReducedMotion } from '@/test/motion'
 import { renderWithProviders } from '@/test/render'
 import { overrideHandlers } from '@/test/server'
@@ -397,7 +409,8 @@ describe('UsagePage states', () => {
     totals = { requests: 0, input_tokens: 0, output_tokens: 0, cost: '0' }
     renderPage()
 
-    expect(await screen.findByText('No requests in this period')).toBeTruthy()
+    const title = 'No requests in this period'
+    expect(await within(perDay()).findByText(title)).toBeTruthy()
     expect(lines('Requests')).toEqual(['0', '0 errors'])
     expect(lines('Cost')[0]).toBe('$0.00')
     expect(screen.queryByRole('figure')).toBeNull()
@@ -440,5 +453,602 @@ describe('UsagePage states', () => {
 
     await screen.findByText(time(new Date(2026, 11, 13, 12, 5)))
     expect(requests).toHaveLength(2)
+  })
+})
+
+describe('UsagePage request filters', () => {
+  it('reads them from the URL and writes them back', async () => {
+    renderPage('/usage?status=error&page=3')
+    const group = screen.getByRole('group', { name: 'Status' })
+    const option = (name: string) => within(group).getByRole('button', { name })
+    expect(option('Errors').getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.click(option('OK'))
+
+    expect(search()).toBe('?status=ok')
+    expect(action()).toBe('REPLACE')
+
+    fireEvent.click(button('Reset filters'))
+
+    expect(search()).toBe('')
+    await shown(SEVEN_DAYS)
+  })
+})
+
+describe('UsagePage recent requests', () => {
+  /** The query of every request-log request, in order. */
+  let listed: Record<string, string>[]
+
+  /** Serves `total` rows, a page at a time, named by their position. */
+  function serveLog(total: number) {
+    overrideHandlers(
+      http.get(REQUESTS_URL, ({ request }) => {
+        const query = Object.fromEntries(new URL(request.url).searchParams)
+        listed.push(query)
+        const limit = Number(query.limit)
+        const offset = Number(query.offset)
+        const count = Math.max(0, Math.min(limit, total - offset))
+        const data = Array.from({ length: count }, (_, index) =>
+          requestItem({
+            id: `req-${offset + index + 1}`,
+            alias: `model-${offset + index + 1}`,
+          }),
+        )
+        return HttpResponse.json({ data, total, limit, offset })
+      }),
+    )
+  }
+
+  beforeEach(() => {
+    listed = []
+  })
+
+  const recent = () =>
+    within(screen.getByRole('region', { name: 'Recent requests' }))
+  const rows = () => recent().getAllByRole('row').slice(1)
+
+  it('shows each kind of request in its row', async () => {
+    // The chart's size stub passes its callback nothing, which a tooltip cannot
+    // take. This test needs no chart.
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    )
+    const items = [
+      requestItem({
+        id: 'req-ok',
+        cost: '0.00001568',
+        input_tokens: 1234,
+        output_tokens: 56,
+        attempts_count: 2,
+        final_deployment: 'fast-chat.qwen-flash',
+      }),
+      requestItem({
+        id: 'req-failed',
+        status_code: 502,
+        error_type: 'upstream_error',
+        error_message: 'All deployments failed.',
+        final_deployment: null,
+        provider: null,
+        cost: '0.00000000',
+        input_tokens: 0,
+        output_tokens: 0,
+        latency_ms: 3021,
+        attempts_count: 3,
+      }),
+      requestItem({
+        id: 'req-interrupted',
+        stream: true,
+        error_type: 'stream_interrupted',
+      }),
+      requestItem({ id: 'req-cancelled', stream: true, cancelled: true }),
+    ]
+    overrideHandlers(
+      http.get(REQUESTS_URL, () =>
+        HttpResponse.json({ data: items, total: 4, limit: 25, offset: 0 }),
+      ),
+    )
+    renderPage()
+    await recent().findByText('Showing 1–4 of 4')
+
+    const cells = rows().map((row) => within(row).getAllByRole('cell'))
+    const text = cells.map((row) => row.map((cell) => cell.textContent))
+    const time = formatRequestTime(items[0].created_at)
+    expect(text[0]).toEqual([
+      time,
+      'playground',
+      'fast-chat',
+      'fast-chat.qwen-flash',
+      '200',
+      '1,234 / 56',
+      '$0.00001568',
+      '842 ms',
+      '2 · fallback',
+    ])
+    expect(text[1].slice(3)).toEqual([
+      '—',
+      '502',
+      '0 / 0',
+      '$0.00',
+      '3.02 s',
+      '3 · fallback',
+    ])
+    expect([text[2][4], text[3][4]]).toEqual(['Interrupted', 'Cancelled'])
+    expect(recent().getAllByRole('img', { name: 'Streamed' })).toHaveLength(2)
+
+    fireEvent.focus(within(cells[1][4]).getByText('502'))
+    expect((await screen.findByRole('tooltip')).textContent).toBe(
+      'upstream_error',
+    )
+  })
+
+  it('sends the chosen key, model and status, from page 1', async () => {
+    Element.prototype.scrollIntoView = vi.fn()
+    const key = apiKey()
+    gateway.keys = [key]
+    serveLog(60)
+    renderPage('/usage?page=2')
+    await recent().findByText('Showing 26–50 of 60')
+    const choose = async (select: string, option: string) => {
+      const trigger = () =>
+        screen.getByRole<HTMLButtonElement>('combobox', { name: select })
+      await waitFor(() => expect(trigger().disabled).toBe(false))
+      fireEvent.keyDown(trigger(), { key: 'ArrowDown' })
+      fireEvent.keyDown(screen.getByRole('option', { name: option }), {
+        key: 'Enter',
+      })
+    }
+
+    await choose('Key', `${key.name} · ${key.prefix}`)
+
+    expect(search()).toBe(`?key=${key.id}`)
+    await choose('Model', CATALOG.data[1].name)
+    fireEvent.click(recent().getByRole('button', { name: 'Errors' }))
+
+    expect(search()).toBe(`?key=${key.id}&model=fast-chat&status=error`)
+    await waitFor(() =>
+      expect(listed.at(-1)).toEqual({
+        ...SEVEN_DAYS,
+        tz: browserTimeZone(),
+        api_key_id: key.id,
+        model: 'fast-chat',
+        status: 'error',
+        limit: '25',
+        offset: '0',
+      }),
+    )
+    await recent().findByText('Showing 1–25 of 60')
+  })
+
+  it('asks for 25 rows with the range and filters of the URL', async () => {
+    serveLog(60)
+    renderPage('/usage?model=fast-chat&status=error&page=2')
+
+    await recent().findByText('Showing 26–50 of 60')
+
+    expect(listed).toEqual([
+      {
+        ...SEVEN_DAYS,
+        tz: browserTimeZone(),
+        model: 'fast-chat',
+        status: 'error',
+        limit: '25',
+        offset: '25',
+      },
+    ])
+    expect(rows()).toHaveLength(25)
+  })
+
+  it('pages with Next and Prev, disabled at the ends', async () => {
+    serveLog(1_030)
+    renderPage()
+    await recent().findByText('Showing 1–25 of 1,030')
+    const prev = () => button('Prev') as HTMLButtonElement
+    const next = () => button('Next') as HTMLButtonElement
+    expect(prev().disabled).toBe(true)
+
+    fireEvent.click(next())
+
+    expect(search()).toBe('?page=2')
+    await recent().findByText('Showing 26–50 of 1,030')
+    expect(listed.at(-1)?.offset).toBe('25')
+    expect(prev().disabled).toBe(false)
+
+    fireEvent.click(prev())
+
+    expect(search()).toBe('')
+    await recent().findByText('Showing 1–25 of 1,030')
+  })
+
+  it('disables Next on the last page', async () => {
+    serveLog(30)
+    renderPage('/usage?page=2')
+
+    await recent().findByText('Showing 26–30 of 30')
+
+    expect((button('Next') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('replaces a page past the end with the last one', async () => {
+    serveLog(30)
+    renderPage('/usage?page=9')
+
+    await recent().findByText('Showing 26–30 of 30')
+
+    expect(search()).toBe('?page=2')
+    expect(action()).toBe('REPLACE')
+  })
+
+  it('shows a skeleton on first load', async () => {
+    serveLog(1)
+    renderPage()
+
+    expect(recent().getByRole('status').textContent).toBe('Loading…')
+    await recent().findByText('model-1')
+    expect(recent().queryByRole('status')).toBeNull()
+  })
+
+  it('keeps the rows, with an indicator, while refetching', async () => {
+    serveLog(60)
+    renderPage()
+    await recent().findByText('model-1')
+
+    fireEvent.click(button('Next'))
+
+    expect(recent().getByText('model-1')).toBeTruthy()
+    expect(recent().getByRole('status').textContent).toBe(
+      'Refreshing requests…',
+    )
+    await recent().findByText('model-26')
+    await waitFor(() => expect(recent().queryByRole('status')).toBeNull())
+  })
+
+  it('shows an error with a retry', async () => {
+    overrideHandlers(
+      http.get(REQUESTS_URL, () => errorResponse(500, 'Log broke.')),
+    )
+    renderPage()
+    await recent().findByText('Log broke.')
+    serveLog(1)
+
+    fireEvent.click(recent().getByRole('button', { name: 'Try again' }))
+
+    await recent().findByText('model-1')
+    expect(recent().queryByText('Log broke.')).toBeNull()
+  })
+
+  it('says the period is empty when no filter is active', async () => {
+    renderPage()
+
+    expect(await recent().findByText('No requests in this period')).toBeTruthy()
+    expect(recent().queryByRole('button', { name: /Reset/ })).toBeNull()
+    expect(recent().queryByRole('button', { name: 'Next' })).toBeNull()
+  })
+
+  it('offers to reset filters that match nothing', async () => {
+    const key = `key=${apiKey().id}`
+    renderPage(`/usage?${key}&model=fast-chat&status=error`)
+    await recent().findByText('No requests match these filters')
+    const [, inEmptyState] = recent().getAllByRole('button', {
+      name: 'Reset filters',
+    })
+
+    fireEvent.click(inEmptyState)
+
+    expect(search()).toBe('')
+    await recent().findByText('No requests in this period')
+  })
+})
+
+describe('UsagePage request details', () => {
+  const writeText = vi.fn<(text: string) => Promise<void>>()
+
+  beforeEach(() => {
+    writeText.mockReset().mockResolvedValue()
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    overrideHandlers(
+      http.get(REQUESTS_URL, () =>
+        HttpResponse.json({
+          data: [requestItem()],
+          total: 1,
+          limit: 25,
+          offset: 0,
+        }),
+      ),
+    )
+  })
+
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'clipboard')
+  })
+
+  function serveDetail(overrides: Partial<Schema<'RequestDetail'>> = {}) {
+    overrideHandlers(
+      http.get(REQUEST_URL, () =>
+        HttpResponse.json({ ...requestDetail(2), ...overrides }),
+      ),
+    )
+  }
+
+  const openPage = () => renderPage(`/usage?request=${REQUEST_ID}`)
+  const sheet = () => screen.getByRole('dialog')
+  const inSheet = () => within(sheet())
+  const fact = (term: string) =>
+    inSheet().queryByText(term, { selector: 'dt' })?.nextElementSibling
+      ?.textContent
+
+  it('opens the request named in the URL', async () => {
+    serveDetail()
+    openPage()
+
+    await screen.findByRole('dialog', { name: 'fast-chat' })
+
+    expect(sheet().textContent).toContain(
+      formatDateTime(requestDetail().created_at),
+    )
+    expect(inSheet().getAllByText('200')).toHaveLength(1)
+    expect(fact('Key')).toBe('playground · gw_aB3x01234')
+    expect(fact('Served by')).toBe('fast-chat.qwen-flash')
+    expect(fact('Vendor')).toBe('qwen')
+    expect(fact('Provider')).toBe('kodikrouter')
+    expect(fact('Stream')).toBe('No')
+    expect(fact('Cancelled')).toBe('No')
+    expect(fact('Input tokens')).toBe('1,234')
+    expect(fact('Output tokens')).toBe('56')
+    expect(fact('Cost')).toBe('$0.00001568')
+    expect(fact('Latency')).toBe('842 ms')
+    expect(fact('Time to first token')).toBeUndefined()
+    expect(inSheet().getByText(REQUEST_ID)).toBeTruthy()
+    expect(inSheet().getAllByRole('row')).toHaveLength(3)
+    expect(inSheet().queryByRole('heading', { name: 'Error' })).toBeNull()
+  })
+
+  it('copies the request id', async () => {
+    serveDetail()
+    openPage()
+    await screen.findByRole('dialog', { name: 'fast-chat' })
+
+    fireEvent.click(inSheet().getByRole('button', { name: 'Copy request ID' }))
+
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(REQUEST_ID)
+  })
+
+  it('shows the time to first token of a stream', async () => {
+    serveDetail({ stream: true, ttft_ms: 90, cancelled: true })
+    openPage()
+    await screen.findByRole('dialog', { name: 'fast-chat' })
+
+    expect(fact('Stream')).toBe('Yes')
+    expect(fact('Cancelled')).toBe('Yes')
+    expect(fact('Time to first token')).toBe('90 ms')
+  })
+
+  it('shows the whole error of a failure nothing served', async () => {
+    const message = `All deployments failed. ${'detail '.repeat(100)}end`
+    serveDetail({
+      status_code: 502,
+      final_deployment: null,
+      provider: null,
+      error_type: 'upstream_error',
+      error_message: message,
+    })
+    openPage()
+    await screen.findByRole('dialog', { name: 'fast-chat' })
+
+    expect(inSheet().getByRole('heading', { name: 'Error' })).toBeTruthy()
+    expect(inSheet().getByText('upstream_error')).toBeTruthy()
+    expect(inSheet().getByText(message)).toBeTruthy()
+    expect(fact('Served by')).toBe('—')
+    expect(fact('Vendor')).toBe('—')
+    expect(fact('Provider')).toBe('—')
+    // Focus is on the sheet, so no tooltip pops up by itself.
+    expect(document.activeElement).toBe(sheet())
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('opens from a row, and closing returns to it', async () => {
+    serveDetail()
+    renderPage('/usage?status=ok')
+    const region = await screen.findByRole('region', {
+      name: 'Recent requests',
+    })
+    const table = await within(region).findByRole('table')
+    const [, row] = within(table).getAllByRole('row')
+
+    row.focus()
+    fireEvent.keyDown(row, { key: 'Enter' })
+
+    expect(search()).toBe(`?status=ok&request=${REQUEST_ID}`)
+    expect(action()).toBe('REPLACE')
+    await screen.findByRole('dialog', { name: 'fast-chat' })
+    const [, failed, served] = inSheet().getAllByRole('row')
+    expect(within(failed).getByText('Injected')).toBeTruthy()
+    expect(failed.textContent).toContain('http: status 503')
+    expect(within(served).queryByText('Injected')).toBeNull()
+
+    fireEvent.click(inSheet().getByRole('button', { name: 'Close' }))
+
+    expect(search()).toBe('?status=ok')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(row))
+  })
+
+  it('closes on Escape', async () => {
+    serveDetail()
+    openPage()
+    await screen.findByRole('dialog', { name: 'fast-chat' })
+
+    fireEvent.keyDown(sheet(), { key: 'Escape' })
+
+    expect(search()).toBe('')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('shows a skeleton while loading', () => {
+    overrideHandlers(
+      http.get(REQUEST_URL, () => new Promise<Response>(() => {})),
+    )
+    openPage()
+
+    expect(inSheet().getByRole('status').textContent).toBe('Loading…')
+  })
+
+  it('says when the request was not found', async () => {
+    overrideHandlers(
+      http.get(REQUEST_URL, () => errorResponse(404, 'Request not found')),
+    )
+    openPage()
+
+    // The record is polled for before it is given up on.
+    const text = 'This request was not found'
+    expect(
+      await screen.findByText(text, undefined, { timeout: 3000 }),
+    ).toBeTruthy()
+    expect(inSheet().queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('offers to retry another error', async () => {
+    overrideHandlers(
+      http.get(REQUEST_URL, () => errorResponse(500, 'Detail broke.')),
+    )
+    openPage()
+    await screen.findByText('Detail broke.')
+    serveDetail()
+
+    fireEvent.click(inSheet().getByRole('button', { name: 'Try again' }))
+
+    expect(
+      await screen.findByRole('dialog', { name: 'fast-chat' }),
+    ).toBeTruthy()
+  })
+
+  it('ignores a request parameter that is not an ID', async () => {
+    renderPage('/usage?request=abc')
+
+    await shown(SEVEN_DAYS)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe('UsagePage provider error rates', () => {
+  const stat = (
+    key: string,
+    attempts: number,
+    failures: number,
+  ): Schema<'ProviderStat'> => ({
+    key,
+    attempts,
+    failures,
+    error_rate: failures / attempts,
+    avg_latency_ms: 640,
+  })
+
+  /** As the backend sends them: highest error rate first. */
+  const STATS: Schema<'ProviderStats'> = {
+    by_vendor: [stat('google', 40, 3), stat('qwen', 100, 1)],
+    by_deployment: [
+      stat('fast-chat.gemma', 40, 3),
+      stat('fast-chat.qwen-flash', 100, 1),
+    ],
+  }
+
+  const providers = () =>
+    within(screen.getByRole('region', { name: 'Error rate per provider' }))
+  const names = () =>
+    providers()
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => within(row).getAllByRole('cell')[0].textContent)
+  const meters = () =>
+    providers()
+      .getAllByRole('meter')
+      .map((meter) => [
+        meter.getAttribute('aria-label'),
+        meter.querySelector<HTMLElement>('[data-fill]')!.style.width,
+      ])
+
+  it('shows bars by vendor or deployment, with or without faults', async () => {
+    const asked: string[] = []
+    overrideHandlers(
+      http.get(PROVIDERS_URL, ({ request }) => {
+        const query = new URL(request.url).searchParams
+        asked.push(query.get('include_injected')!)
+        return HttpResponse.json(STATS)
+      }),
+    )
+    renderPage()
+    await providers().findByRole('table')
+
+    expect(names()).toEqual(['google', 'qwen'])
+    expect(meters()).toEqual([
+      ['Error rate 7.5%', '7.5%'],
+      ['Error rate 1.0%', '1%'],
+    ])
+
+    fireEvent.click(providers().getByRole('button', { name: 'By deployment' }))
+
+    expect(names()).toEqual(['fast-chat.gemma', 'fast-chat.qwen-flash'])
+
+    fireEvent.click(
+      providers().getByRole('switch', { name: 'Include injected faults' }),
+    )
+
+    await waitFor(() => expect(asked).toEqual(['true', 'false']))
+  })
+
+  it('keeps an error to its own card', async () => {
+    overrideHandlers(
+      http.get(PROVIDERS_URL, () => errorResponse(500, 'Stats broke.')),
+      http.get(REQUESTS_URL, () =>
+        HttpResponse.json({
+          data: [requestItem()],
+          total: 1,
+          limit: 25,
+          offset: 0,
+        }),
+      ),
+    )
+    renderPage()
+
+    await providers().findByText('Stats broke.')
+
+    expect(providers().getByRole('button', { name: 'Try again' })).toBeTruthy()
+    const recent = within(
+      screen.getByRole('region', { name: 'Recent requests' }),
+    )
+    expect(await recent.findByText('playground')).toBeTruthy()
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    await shown(SEVEN_DAYS)
+  })
+
+  it('asks for the range of the page', async () => {
+    const asked: Record<string, string>[] = []
+    overrideHandlers(
+      http.get(PROVIDERS_URL, ({ request }) => {
+        asked.push(Object.fromEntries(new URL(request.url).searchParams))
+        return HttpResponse.json({ by_vendor: [], by_deployment: [] })
+      }),
+    )
+
+    renderPage('/usage?from=2026-11-01&to=2026-11-05&model=fast-chat')
+
+    await screen.findByRole('region', { name: 'Error rate per provider' })
+    await waitFor(() =>
+      expect(asked).toEqual([
+        {
+          from: '2026-11-01',
+          to: '2026-11-05',
+          tz: browserTimeZone(),
+          include_injected: 'true',
+        },
+      ]),
+    )
   })
 })

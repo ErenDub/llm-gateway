@@ -8,6 +8,8 @@ import type {
   CreatedApiKey,
   CreateKeyRequest,
   RequestDetail,
+  RequestList,
+  Schema,
 } from '@/api/client'
 import { apiBaseUrl } from '@/config'
 
@@ -18,6 +20,8 @@ export const PLAYGROUND_KEY = 'gw_aB3x0123456789abcdefghijklmnopqrst6UI'
 export const CHAT_URL = `${apiBaseUrl}/v1/chat/completions`
 export const CATALOG_URL = `${apiBaseUrl}/admin/catalog`
 export const REQUEST_URL = `${apiBaseUrl}/admin/requests/:id`
+export const REQUESTS_URL = `${apiBaseUrl}/admin/requests`
+export const PROVIDERS_URL = `${apiBaseUrl}/admin/usage/providers`
 export const REQUEST_ID = '00000000-0000-4000-8000-0000000000aa'
 
 const NOW = '2026-01-02T00:00:00Z'
@@ -177,7 +181,7 @@ export function requestDetail(attempts = 1): RequestDetail {
       provider: deployment.provider,
       model_id: deployment.model_id,
       status_code: failed ? 503 : null,
-      error: failed ? 'injected: status 503' : null,
+      error: failed ? 'http: injected: status 503' : null,
       latency_ms: 120,
       created_at: NOW,
     }
@@ -209,6 +213,26 @@ export function requestDetail(attempts = 1): RequestDetail {
   }
 }
 
+/** One row of the request log. */
+export function requestItem(
+  overrides: Partial<Schema<'RequestItem'>> = {},
+): Schema<'RequestItem'> {
+  const item: Schema<'RequestItem'> & { attempts?: unknown } = requestDetail()
+  delete item.attempts
+  return { ...item, ...overrides }
+}
+
+const listRequestLog = http.get(REQUESTS_URL, ({ request }) => {
+  if (!authorized(request)) return unauthorized()
+  const empty: RequestList = { data: [], total: 0, limit: 25, offset: 0 }
+  return HttpResponse.json(empty)
+})
+
+const getProviderStats = http.get(PROVIDERS_URL, ({ request }) => {
+  if (!authorized(request)) return unauthorized()
+  return HttpResponse.json({ by_vendor: [], by_deployment: [] })
+})
+
 const getCatalog = http.get(CATALOG_URL, ({ request }) => {
   if (!authorized(request)) return unauthorized()
   return HttpResponse.json(CATALOG)
@@ -238,4 +262,6 @@ export const handlers: HttpHandler[] = [
   getCatalog,
   createCompletion,
   getRequest,
+  listRequestLog,
+  getProviderStats,
 ]

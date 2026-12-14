@@ -16,7 +16,9 @@ import { overrideHandlers } from '@/test/server'
 import {
   useCatalog,
   useChatCompletion,
+  useProviderStats,
   useRequestDetail,
+  useRequests,
   useUsage,
 } from './queries'
 
@@ -229,6 +231,137 @@ describe('useUsage', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const queries = recordedUsage()
     const { result } = render(() => useUsage(RANGE))
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    await waitFor(() => expect(queries).toHaveLength(2))
+
+    act(() => focusManager.setFocused(false))
+    await act(() => vi.advanceTimersByTimeAsync(90_000))
+    expect(queries).toHaveLength(2)
+  })
+})
+
+/** Echoes the query string back as `query`, and records each one. */
+function recorded(path: string) {
+  const queries: Record<string, string>[] = []
+  overrideHandlers(
+    http.get(`${apiBaseUrl}${path}`, ({ request }) => {
+      if (request.headers.get('Authorization') !== ADMIN_BEARER) {
+        return errorResponse(401, 'Invalid admin token.')
+      }
+      const query = Object.fromEntries(new URL(request.url).searchParams)
+      queries.push(query)
+      return HttpResponse.json({ query })
+    }),
+  )
+  return queries
+}
+
+const LIST_RANGE = { from: '2026-12-07', to: '2026-12-13', tz: 'Asia/Tbilisi' }
+const PAGE = { ...LIST_RANGE, limit: 25, offset: 0 }
+const PAGE_QUERY = { ...LIST_RANGE, limit: '25', offset: '0' }
+
+describe('useRequests', () => {
+  it('leaves absent filters out of the query', async () => {
+    const queries = recorded('/admin/requests')
+
+    const { result } = render(() => useRequests(PAGE))
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(queries).toEqual([PAGE_QUERY])
+  })
+
+  it('sends every filter under its API name', async () => {
+    const queries = recorded('/admin/requests')
+
+    const { result } = render(() =>
+      useRequests({
+        ...PAGE,
+        offset: 50,
+        apiKeyId: 'key-1',
+        model: 'fast-chat',
+        status: 'error',
+      }),
+    )
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(queries).toEqual([
+      {
+        ...PAGE_QUERY,
+        offset: '50',
+        api_key_id: 'key-1',
+        model: 'fast-chat',
+        status: 'error',
+      },
+    ])
+  })
+})
+
+describe('useProviderStats', () => {
+  it.each([true, false])('sends include_injected=%s', async (include) => {
+    const queries = recorded('/admin/usage/providers')
+
+    const { result } = render(() =>
+      useProviderStats({ ...LIST_RANGE, includeInjected: include }),
+    )
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(queries).toEqual([
+      { ...LIST_RANGE, include_injected: String(include) },
+    ])
+  })
+})
+
+/** The parts of a query result that both list hooks share. */
+type LiveHook = (from: string) => {
+  data: unknown
+  isSuccess: boolean
+  isPlaceholderData: boolean
+}
+
+describe.each<{ name: string; path: string; useHook: LiveHook }>([
+  {
+    name: 'useRequests',
+    path: '/admin/requests',
+    useHook: (from: string) => useRequests({ ...PAGE, from }),
+  },
+  {
+    name: 'useProviderStats',
+    path: '/admin/usage/providers',
+    useHook: (from: string) =>
+      useProviderStats({ ...LIST_RANGE, from, includeInjected: true }),
+  },
+])('$name refreshing', ({ path, useHook }) => {
+  afterEach(() => {
+    focusManager.setFocused(undefined)
+    vi.useRealTimers()
+  })
+
+  function renderFrom() {
+    return renderHook(useHook, {
+      wrapper: wrapper(),
+      initialProps: LIST_RANGE.from,
+    })
+  }
+
+  it('keeps the previous data while a new range loads', async () => {
+    recorded(path)
+    const { result, rerender } = renderFrom()
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    const previous = result.current.data
+
+    rerender('2026-11-14')
+
+    expect(result.current.data).toEqual(previous)
+    expect(result.current.isPlaceholderData).toBe(true)
+    await waitFor(() => expect(result.current.isPlaceholderData).toBe(false))
+  })
+
+  it('refetches every 30 s only while the tab is visible', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const queries = recorded(path)
+    const { result } = renderFrom()
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
 
     await act(() => vi.advanceTimersByTimeAsync(30_000))

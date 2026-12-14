@@ -2,13 +2,13 @@ import {
   type ChatCompletionMeta,
   useRequestDetail,
 } from '@/api/queries'
+import { AttemptsList } from '@/ui/AttemptsList'
 import { RequestId } from '@/ui/RequestId'
 import { Card, CardContent } from '@/ui/primitives/card'
 import type { CurlRequest } from '@/lib/playground/buildCurl'
 import type { UsageRecord } from '@/lib/playground/usageRecord'
 
 import { Attempts } from './Attempts'
-import { AttemptsList } from './AttemptsList'
 import { CurlButton } from './CurlButton'
 import { ServedBy } from './ServedBy'
 import { Stats, type StatsProps } from './Stats'
@@ -56,9 +56,14 @@ export function ResponseMeta(props: ResponseMetaProps) {
         {record === null && (
           <p className="text-muted-foreground">Usage record not available</p>
         )}
-        {record && (
+        {record && record.attempts.length > 0 && (
           // Open after a failure: the attempts are what explain it.
-          <AttemptsList attempts={record.attempts} open={!succeeded} />
+          <details open={!succeeded}>
+            <summary className="cursor-pointer text-sm font-medium">
+              Attempts
+            </summary>
+            <AttemptsList attempts={record.attempts} />
+          </details>
         )}
         {/* After a failure the error panel shows it. */}
         {succeeded && requestId && <RequestId id={requestId} />}

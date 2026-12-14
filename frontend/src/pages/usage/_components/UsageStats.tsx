@@ -6,11 +6,15 @@ import {
 } from 'lucide-react'
 
 import type { Schema } from '@/api/client'
-import { formatCost, formatTokens } from '@/lib/format'
+import {
+  formatCost,
+  formatPercent,
+  formatTokens,
+  HIGH_ERROR_RATE,
+} from '@/lib/format'
 
 import { StatCard } from './StatCard'
 
-const HIGH_ERROR_RATE = 0.05
 const GRID = 'grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4'
 
 const CARDS = {
@@ -57,7 +61,7 @@ export function UsageStats({ totals }: UsageStatsProps) {
       />
       <StatCard
         {...CARDS.errorRate}
-        value={`${(error_rate * 100).toFixed(1)}%`}
+        value={formatPercent(error_rate)}
         secondary={`${formatTokens(errors)} of ${formatTokens(requests)}`}
         warning={error_rate > HIGH_ERROR_RATE}
       />

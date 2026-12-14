@@ -3,8 +3,7 @@ import type { ChatCompletionChunk } from '@/api/stream'
 import { Skeleton } from '@/ui/primitives/skeleton'
 import { formatCost, formatMs, formatTokens } from '@/lib/format'
 import type { UsageRecord } from '@/lib/playground/usageRecord'
-
-import { Stat } from './Stat'
+import { Stat } from '@/ui/Stat'
 
 export interface StatsProps {
   record: UsageRecord

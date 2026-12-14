@@ -5,15 +5,22 @@ import { PageHeader } from '@/ui/PageHeader'
 
 import { DailyUsageCard } from './_components/DailyUsageCard'
 import { DateRangeBar } from './_components/DateRangeBar'
+import { ProviderErrorRates } from './_components/ProviderErrorRates'
 import { RefreshControl } from './_components/RefreshControl'
+import { RequestDetailSheet } from './_components/RequestDetailSheet'
+import { RecentRequestsCard } from './_components/RecentRequestsCard'
 import { UsageStats } from './_components/UsageStats'
+import { useFilterParams } from './_hooks/useFilterParams'
 import { useMetricParam } from './_hooks/useMetricParam'
 import { useRangeParams } from './_hooks/useRangeParams'
+import { useRequestParam } from './_hooks/useRequestParam'
 
 export function UsagePage() {
   const tz = browserTimeZone()
   const [range, setRange] = useRangeParams(tz)
   const [metric, setMetric] = useMetricParam()
+  const [filters, { setFilters, setPage }] = useFilterParams()
+  const [requestId, setRequestId] = useRequestParam()
   const { data, error, ...usage } = useUsage({ ...range, tz })
   const refetch = () => void usage.refetch()
 
@@ -49,8 +56,22 @@ export function UsagePage() {
           </>
         )}
       </div>
-      {/* Requests table and provider error rates. */}
-      <div className="mt-8 flex flex-col gap-6" />
+      {/* Side by side only where the request table still has room. */}
+      <div className="mt-8 grid grid-cols-1 items-start gap-6 min-[1800px]:grid-cols-[minmax(0,1fr)_34rem]">
+        <RecentRequestsCard
+          range={range}
+          tz={tz}
+          filters={filters}
+          onFiltersChange={setFilters}
+          onPageChange={setPage}
+          onSelect={setRequestId}
+        />
+        <ProviderErrorRates range={range} tz={tz} />
+      </div>
+      <RequestDetailSheet
+        requestId={requestId}
+        onClose={() => setRequestId(null)}
+      />
     </>
   )
 }

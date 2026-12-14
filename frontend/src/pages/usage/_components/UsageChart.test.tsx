@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Schema } from '@/api/client'
 import { addDays, formatDayLabel, formatDayLong } from '@/lib/dates'
@@ -55,12 +55,15 @@ function hoverFirstDay() {
 const slanted = () =>
   figure().querySelector('.recharts-xAxis-tick-labels text[transform]') !== null
 
-beforeEach(() => stubReducedMotion(true))
+// Globals are restored by the motion helper, after it has unmounted the chart.
+afterEach(() => vi.restoreAllMocks())
 
-afterEach(() => {
-  vi.unstubAllGlobals()
-  vi.restoreAllMocks()
-})
+/** A chart that draws at once. The animation tests render their own. */
+function renderChart(series: Bucket[], metric: 'cost' | 'requests') {
+  return render(
+    <UsageChart series={series} metric={metric} isAnimationActive={false} />,
+  )
+}
 
 describe('UsageChart', () => {
   it.each([
@@ -69,7 +72,7 @@ describe('UsageChart', () => {
   ])('slants the day labels when %i px is too narrow', async (width, tilt) => {
     stubChartSize(width)
 
-    render(<UsageChart series={days(7)} metric="cost" />)
+    renderChart(days(7), 'cost')
     await act(async () => {})
 
     expect(ticks('xAxis')).toHaveLength(7)
@@ -80,7 +83,7 @@ describe('UsageChart', () => {
     ['cost', 'Cost per day from'],
     ['requests', 'Requests per day from'],
   ] as const)('summarizes the %s chart for screen readers', (metric, start) => {
-    render(<UsageChart series={days(7)} metric={metric} />)
+    renderChart(days(7), metric)
 
     expect(figure().getAttribute('aria-label')).toBe(
       `${start} ${formatDayLabel('2026-12-07')} to ${formatDayLabel('2026-12-13')}`,
@@ -88,7 +91,7 @@ describe('UsageChart', () => {
   })
 
   it('labels every day up to 14 days', () => {
-    render(<UsageChart series={days(14)} metric="cost" />)
+    renderChart(days(14), 'cost')
 
     expect(ticks('xAxis')).toEqual(
       days(14).map((day) => formatDayLabel(day.bucket)),
@@ -96,7 +99,7 @@ describe('UsageChart', () => {
   })
 
   it('labels fewer days in a longer range', () => {
-    render(<UsageChart series={days(90)} metric="cost" />)
+    renderChart(days(90), 'cost')
 
     expect(ticks('xAxis').length).toBeGreaterThan(1)
     expect(ticks('xAxis').length).toBeLessThan(30)
@@ -109,7 +112,7 @@ describe('UsageChart', () => {
       bucket(2, { cost: '0.00000000', requests: 0 }),
     ]
 
-    render(<UsageChart series={series} metric="cost" />)
+    renderChart(series, 'cost')
 
     expect(bars()).toHaveLength(2)
     expect(heights()[1] / heights()[0]).toBeCloseTo(2)
@@ -119,7 +122,7 @@ describe('UsageChart', () => {
 
   // A legend that came and went would resize the plot on every switch.
   it('holds the space of the legend in cost mode, out of sight', () => {
-    render(<UsageChart series={days(7)} metric="cost" />)
+    renderChart(days(7), 'cost')
 
     const legend = figure().querySelector('ul')
     expect(legend?.className).toContain('invisible')
@@ -129,6 +132,7 @@ describe('UsageChart', () => {
   it('grows the bars into place', async () => {
     const tallest = () => Math.max(0, ...heights())
     const series = days(7)
+    stubReducedMotion(true)
     render(<UsageChart series={series} metric="cost" />)
     const full = tallest()
     cleanup()
@@ -143,7 +147,7 @@ describe('UsageChart', () => {
   it('stacks errors on the successful requests, with a legend', () => {
     const series = [bucket(0, { errors: 4 }), bucket(1)]
 
-    render(<UsageChart series={series} metric="requests" />)
+    renderChart(series, 'requests')
 
     expect(colored('var(--chart-2)')).toHaveLength(2)
     expect(colored('var(--destructive)')).toHaveLength(1)
@@ -170,7 +174,7 @@ describe('UsageChart', () => {
   it('keeps a single error visible among many requests', () => {
     const series = [bucket(0, { requests: 100_000, errors: 1 })]
 
-    render(<UsageChart series={series} metric="requests" />)
+    renderChart(series, 'requests')
 
     const [error] = colored('var(--destructive)')
     expect(Number(error.getAttribute('height'))).toBeGreaterThanOrEqual(2)
@@ -178,7 +182,7 @@ describe('UsageChart', () => {
 
   it('shows the exact cost and the full date in the tooltip', async () => {
     const series = [bucket(0, { cost: '0.00001568' }), bucket(1)]
-    render(<UsageChart series={series} metric="cost" />)
+    renderChart(series, 'cost')
 
     hoverFirstDay()
 
@@ -190,7 +194,7 @@ describe('UsageChart', () => {
     [{ requests: 1200, errors: 3 }, '1,200 requests · 3 errors'],
     [{ requests: 1, errors: 1 }, '1 request · 1 error'],
   ])('counts requests and errors in the tooltip', async (counts, text) => {
-    render(<UsageChart series={[bucket(0, counts)]} metric="requests" />)
+    renderChart([bucket(0, counts)], 'requests')
 
     hoverFirstDay()
 

@@ -28,11 +28,21 @@ import {
   requestItem,
   REQUESTS_URL,
 } from '@/test/handlers'
-import { stubReducedMotion } from '@/test/motion'
 import { renderWithProviders } from '@/test/render'
 import { overrideHandlers } from '@/test/server'
 
 import { UsagePage } from '.'
+import type * as UsageChartModule from './_components/UsageChart'
+
+// Bars are counted straight after a switch, so they must not animate.
+vi.mock('./_components/UsageChart', async (importOriginal) => {
+  const { UsageChart } = await importOriginal<typeof UsageChartModule>()
+  return {
+    UsageChart: (props: Parameters<typeof UsageChart>[0]) => (
+      <UsageChart {...props} isAnimationActive={false} />
+    ),
+  }
+})
 
 const USAGE_URL = `${apiBaseUrl}/admin/usage`
 const TODAY = '2026-12-13'
@@ -102,8 +112,6 @@ beforeEach(() => {
   requests = []
   totals = {}
   stubChartSize(800)
-  // Bars are counted straight after a switch, so they must not animate.
-  stubReducedMotion(true)
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date(2026, 11, 13, 12, 0))
   serveUsage()

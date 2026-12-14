@@ -56,13 +56,14 @@ const atLeast = (values: number[]) => (_: unknown, index: number) =>
  * The same two bars serve both metrics, so a switch moves them from the old
  * heights to the new ones instead of mounting new bars from nothing.
  */
-function bars(series: Bucket[], metric: ChartMetric) {
+function bars(series: Bucket[], metric: ChartMetric, animate: boolean) {
   const isCost = metric === 'cost'
   // 'auto' animates unless the user asks for reduced motion.
+  const animation: 'auto' | false = animate ? 'auto' : false
   const shared = {
     stackId: 'day',
     maxBarSize: 24,
-    isAnimationActive: 'auto' as const,
+    isAnimationActive: animation,
     animationDuration: 350,
     // Moves at once after the click; the default curve starts almost still.
     animationEasing: 'ease-out' as const,
@@ -102,9 +103,12 @@ interface UsageChartProps {
   /** One bucket per day, in order. */
   series: Bucket[]
   metric: ChartMetric
+  /** False draws the bars at once. Otherwise reduced motion still applies. */
+  isAnimationActive?: boolean
 }
 
-export function UsageChart({ series, metric }: UsageChartProps) {
+export function UsageChart(props: UsageChartProps) {
+  const { series, metric, isAnimationActive = true } = props
   const [width, setWidth] = useState(INITIAL_SIZE.width)
   const everyDay = series.length <= ALL_LABELS_DAYS
   // Every label has to show, so slant them when upright ones would collide.
@@ -156,7 +160,7 @@ export function UsageChart({ series, metric }: UsageChartProps) {
               isAnimationActive={false}
               content={(props) => <ChartTooltip {...props} metric={metric} />}
             />
-            {bars(series, metric)}
+            {bars(series, metric, isAnimationActive)}
           </BarChart>
         </ResponsiveContainer>
       </div>

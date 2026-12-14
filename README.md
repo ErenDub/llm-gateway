@@ -674,7 +674,7 @@ Deliverables:
 - [x] `docker compose` setup, `.env.example`, `Makefile` and seed script
 - [x] Backend and console tests
 - [x] README with quick start and design notes
-- [ ] README section "How I used AI tools" (not written yet)
+- [x] README section "How I used AI tools"
 
 ### Optional extras
 

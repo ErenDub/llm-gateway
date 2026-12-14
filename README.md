@@ -1,5 +1,7 @@
 # LLM Gateway & Usage Console
 
+![CI](https://github.com/ErenDub/llm-gateway/actions/workflows/ci.yml/badge.svg)
+
 An OpenAI-compatible gateway (FastAPI) in front of KodikRouter, with fallback across model
 deployments done by the gateway itself. It tracks usage and `Decimal` cost per API key, supports
 streaming and fault injection, and comes with a React + TypeScript console (API keys, playground,
@@ -607,6 +609,8 @@ Covered:
 
 `make lint` runs ruff, mypy and ESLint.
 
+CI (GitHub Actions) runs backend lint, type-check and tests against a Postgres service, frontend lint, tests and build, and builds both Docker images on every push and pull request.
+
 ### Live checks
 
 These make real, billed calls, so they are not part of `make test`. With the gateway running:
@@ -694,7 +698,7 @@ Deliverables:
 | Token estimation       | Not done | The `usage_estimated` column exists but is never set                                |
 | Tool calling           | Not done | `tools` and `tool_choice` are dropped                                               |
 | Second provider        | Not done | The provider interface and registry are ready; only KodikRouter is registered       |
-| Operations             | Not done | No structured logs, metrics, CI or load test; plain-text logs only                  |
+| Operations             | Partial  | CI and request IDs on all responses done; no JSON logs, Prometheus or load test     |
 
 ## Known limitations
 

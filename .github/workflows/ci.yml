@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Lint, type check and test the FastAPI app against a real Postgres.
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: gateway
+          POSTGRES_PASSWORD: gateway
+          POSTGRES_DB: gateway
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gateway -d gateway"
+          --health-interval 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      # setup-uv publishes no major tags since v8, so it is pinned to a release commit.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # `defaults.run` does not apply to actions: point this one at backend/ too.
+          working-directory: backend
+          enable-cache: true
+      - name: Install Python
+        run: uv python install # version from backend/.python-version
+      - name: Install dependencies
+        run: uv sync --frozen # includes the dev group
+      - name: Lint
+        run: uv run ruff check .
+      - name: Type check
+        run: uv run mypy app
+      - name: Test
+        run: uv run pytest
+        env:
+          TEST_DATABASE_URL: postgresql+asyncpg://gateway:gateway@localhost:5432/gateway_test
+          DATABASE_URL: postgresql+asyncpg://gateway:gateway@localhost:5432/gateway
+          ADMIN_TOKEN: ci-admin-token
+          KEY_PEPPER: ci-pepper
+          KODIKROUTER_API_KEY: "" # tests never call the real API
+
+  # Lint, test and build the React console.
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          # `defaults.run` does not apply to actions, so this path is from the repo root.
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test -- --run
+      - run: npm run build
+
+  # Check that both images build. Nothing is pushed.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      # Each image has its own cache scope, otherwise one would overwrite the other.
+      # mode=max also caches the layers of intermediate build stages.
+      - name: Build backend image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./backend
+          push: false
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+      - name: Build frontend image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./frontend
+          push: false
+          build-args: |
+            VITE_API_BASE_URL=
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max

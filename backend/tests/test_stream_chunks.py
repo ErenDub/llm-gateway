@@ -192,6 +192,21 @@ async def test_usage_is_recorded_from_the_raw_chunk_but_not_forwarded(
     assert (row.error_type, row.cancelled) == (None, False)
 
 
+async def test_first_chunk_with_choices_and_usage_is_split_when_requested(
+    relay: Relay, db_session: AsyncSession
+) -> None:
+    both = make_stream(["Hi"], usage=(3, 4))[-1]
+
+    events = await relay.run([both], include_usage=True)
+
+    choices_chunk, usage_chunk = [_payload(event) for event in events[:-1]]
+    assert choices_chunk["choices"] and "usage" not in choices_chunk
+    assert usage_chunk["choices"] == []
+    assert usage_chunk["usage"]["total_tokens"] == 7
+    row = await _only_row(db_session, relay)
+    assert (row.input_tokens, row.output_tokens) == (3, 4)
+
+
 async def test_c5_usage_only_chunk_is_skipped_without_include_usage(
     relay: Relay, db_session: AsyncSession
 ) -> None:

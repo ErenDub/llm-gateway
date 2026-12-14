@@ -57,6 +57,11 @@ def sse_event(data: dict[str, Any]) -> bytes:
     return f"data: {payload}\n\n".encode()
 
 
+def _events(chunk: dict[str, Any], alias: str, include_usage: bool) -> list[bytes]:
+    """The SSE events to send for one upstream chunk."""
+    return [sse_event(data) for data in sanitize_chunk(chunk, alias, include_usage)]
+
+
 async def stream_chunks(
     handle: StreamHandle,
     alias: str,
@@ -77,9 +82,8 @@ async def stream_chunks(
     stats.first_chunk_at = handle.first_chunk_at
     try:
         _note_chunk(stats, handle.first_chunk)
-        first = sanitize_chunk(handle.first_chunk, alias, include_usage)
-        if first is not None:
-            yield sse_event(first)
+        for event in _events(handle.first_chunk, alias, include_usage):
+            yield event
         try:
             async for chunk in handle.upstream.chunks:
                 _note_chunk(stats, chunk)
@@ -87,9 +91,8 @@ async def stream_chunks(
                     stats.error_message = _chunk_error_message(chunk)
                     _log_stream_failure(request_id, handle, "upstream error chunk")
                     break
-                sanitized = sanitize_chunk(chunk, alias, include_usage)
-                if sanitized is not None:
-                    yield sse_event(sanitized)
+                for event in _events(chunk, alias, include_usage):
+                    yield event
             else:
                 _note_upstream_end(stats, request_id, handle)
         except ProviderError as err:

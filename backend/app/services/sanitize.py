@@ -55,12 +55,15 @@ def sanitize_completion(body: dict[str, Any], alias: str) -> dict[str, Any]:
     return result
 
 
-def sanitize_chunk(chunk: dict[str, Any], alias: str, include_usage: bool) -> dict[str, Any] | None:
-    """Rebuild a stream chunk; None means the chunk has nothing left to send."""
+def sanitize_chunk(chunk: dict[str, Any], alias: str, include_usage: bool) -> list[dict[str, Any]]:
+    """Rebuild a stream chunk as the chunks to send, which may be none.
+
+    OpenAI sends requested usage on a chunk of its own with empty ``choices``, so an
+    upstream chunk carrying both becomes two: the choices, then the usage.
+    """
     result = _envelope(chunk, alias, _CHUNK_CHOICE_KEYS)
+    out = [result] if result["choices"] else []
     usage = chunk.get("usage") if include_usage else None
     if isinstance(usage, dict):
-        result["usage"] = sanitize_usage(usage)
-    if not result["choices"] and "usage" not in result:
-        return None
-    return result
+        out.append({**result, "choices": [], "usage": sanitize_usage(usage)})
+    return out

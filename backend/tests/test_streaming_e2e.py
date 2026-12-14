@@ -191,7 +191,13 @@ async def test_c4_usage_is_sent_once_and_stripped_when_requested(
     resp = await _post(client, auth_headers, extra=INCLUDE_USAGE)
 
     chunks = _stream_chunks(resp, "test-chat.primary", attempts=1)
-    [usage] = [chunk["usage"] for chunk in chunks if "usage" in chunk]
+    # The upstream's chunk with choices and usage arrives as two.
+    assert len(chunks) == len(TEXTS) + 3
+    [usage_chunk] = [chunk for chunk in chunks if "usage" in chunk]
+    assert usage_chunk is chunks[-1]
+    assert usage_chunk["choices"] == []
+    assert chunks[-2]["choices"][0]["finish_reason"] == "stop"
+    usage = usage_chunk["usage"]
     assert (usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"]) == (
         11,
         7,

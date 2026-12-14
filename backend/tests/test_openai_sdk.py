@@ -195,8 +195,11 @@ async def test_stream_with_include_usage_reports_usage_once(
     )
     chunks = [chunk async for chunk in stream]
 
-    [usage] = [chunk.usage for chunk in chunks if chunk.usage is not None]
-    assert (usage.prompt_tokens, usage.completion_tokens) == (11, 7)
+    [usage_chunk] = [chunk for chunk in chunks if chunk.usage is not None]
+    assert usage_chunk is chunks[-1]
+    assert usage_chunk.choices == []
+    assert usage_chunk.usage is not None
+    assert (usage_chunk.usage.prompt_tokens, usage_chunk.usage.completion_tokens) == (11, 7)
 
 
 async def test_stream_without_stream_options_has_finish_reason_but_no_usage(

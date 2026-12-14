@@ -65,9 +65,10 @@ async def test_stream_relays_sanitized_chunks(
 
     _assert_served_by(resp, "test-chat.primary", attempts=1)
     chunks = _chunks(resp)
-    assert len(chunks) == 3
+    assert len(chunks) == 4  # the upstream's last chunk is split into choices and usage
     assert {chunk["model"] for chunk in chunks} == {ALIAS}
     assert chunks[-1]["usage"]["total_tokens"] == 18
+    assert chunks[-1]["choices"] == []
     assert not any(key in resp.text for key in FORBIDDEN_KEYS)
     sent = upstream.payloads_for(PRIMARY)[0]
     assert sent["stream"] is True

@@ -5,8 +5,13 @@ from uuid import UUID
 from pydantic import BaseModel, StringConstraints
 
 from app.db.models import ApiKey
+from app.schemas.common import NO_CONTROL_CHARACTERS
 
-KeyName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+KeyName = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
+    NO_CONTROL_CHARACTERS,
+]
 KeyStatus = Literal["active", "revoked"]
 
 

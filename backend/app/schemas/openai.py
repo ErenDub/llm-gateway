@@ -1,8 +1,10 @@
 """OpenAI-compatible wire schemas."""
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.common import NO_CONTROL_CHARACTERS
 
 
 class ModelObject(BaseModel):
@@ -36,7 +38,7 @@ class ChatCompletionRequest(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    model: str = Field(min_length=1)
+    model: Annotated[str, Field(min_length=1), NO_CONTROL_CHARACTERS]
     messages: list[ChatMessage] = Field(min_length=1)
     # A sampling parameter, not money, so float is correct here.
     temperature: float | None = Field(default=None, ge=0, le=2)

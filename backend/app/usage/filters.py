@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import Query
 
 from app.api.errors import invalid_request
+from app.schemas.common import CONTROL_CHARACTERS_MESSAGE, has_control_characters
 
 DEFAULT_RANGE_DAYS = 7
 MAX_RANGE_DAYS = 366
@@ -41,6 +42,12 @@ def _check_bounds(value: date | None, param: str) -> None:
         raise invalid_request(f"'{param}' must be between {MIN_DATE} and {MAX_DATE}.", param=param)
 
 
+def _check_text(value: str | None, param: str) -> None:
+    """Checked by hand so the error's `param` is the name, not "query.<name>"."""
+    if value is not None and has_control_characters(value):
+        raise invalid_request(f"{param}: {CONTROL_CHARACTERS_MESSAGE}", param=param)
+
+
 def _check_range(date_from: date, date_to: date) -> None:
     if date_from > date_to:
         raise invalid_request("'from' must not be after 'to'.", param="from")
@@ -59,6 +66,7 @@ def usage_filters(
 ) -> UsageFilters:
     """Parse and validate usage filters; the default range is the last 7 days in `tz`."""
     zone = _load_zone(tz)
+    _check_text(model, "model")
     _check_bounds(from_, "from")
     _check_bounds(to, "to")
     date_to = to if to is not None else datetime.now(zone).date()

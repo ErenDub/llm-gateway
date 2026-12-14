@@ -7,7 +7,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/ui/primitives/tooltip'
-import { apiBaseUrl } from '@/config'
+import { apiBaseUrlLabel } from '@/config'
 
 const POLL_MS = 30_000
 const TIMEOUT_MS = 10_000
@@ -46,7 +46,7 @@ export function HealthBadge() {
           {label}
         </Badge>
       </TooltipTrigger>
-      <TooltipContent>{apiBaseUrl}</TooltipContent>
+      <TooltipContent>{apiBaseUrlLabel}</TooltipContent>
     </Tooltip>
   )
 }

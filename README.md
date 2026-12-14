@@ -20,7 +20,7 @@ Requirements: Docker with Compose v2, `make` and Python 3.9+ (`python3`).
 
 2. Edit `.env` and set `KODIKROUTER_API_KEY`.
 
-3. Build and start Postgres and the backend in the background:
+3. Build and start Postgres, the backend and the console in the background:
 
    ```bash
    make up
@@ -35,15 +35,40 @@ Requirements: Docker with Compose v2, `make` and Python 3.9+ (`python3`).
    The demo key is only shown once, when it is created, so copy it right away. If you lose it,
    rotate it.
 
-5. Try it with the curl or `openai` SDK example that `make seed` printed.
+5. Open http://localhost:5173 and log in with the `ADMIN_TOKEN` that `make setup` printed (it is
+   also in `.env`). To call the API directly, use the curl or `openai` SDK example that
+   `make seed` printed.
 
-Open http://localhost:8000/docs for the API docs. Use `make logs` to follow backend logs,
-`make ps` to check container status, `make db-shell` for a psql shell, and `make down` to stop.
+Open http://localhost:8000/docs for the API docs. Use `make logs` to follow backend and console
+logs, `make ps` to check container status, `make db-shell` for a psql shell, and `make down` to
+stop.
 
-### Run locally without Docker
+### Services
+
+| Service  | Address               | What it is                                                                                   |
+| -------- | --------------------- | -------------------------------------------------------------------------------------------- |
+| Console  | http://localhost:5173 | nginx serving the React build and proxying `/v1`, `/admin` and `/healthz` to the backend     |
+| API      | http://localhost:8000 | The FastAPI gateway                                                                          |
+| Postgres | localhost:5432        | Database                                                                                     |
+
+nginx proxies the API so that the console and API share one origin (no CORS), with response
+buffering off so that streamed (SSE) tokens reach the browser as they arrive.
+
+### Development mode
+
+Run the backend and the Vite dev server on your machine, with reload on changes.
 
 Requirements: Python 3.11+ with [uv](https://docs.astral.sh/uv/), Node.js with npm, and a
-Postgres server reachable at the `DATABASE_URL` in `.env`. Do steps 1 and 2 above, then:
+Postgres server reachable at the `DATABASE_URL` in `.env`. Do steps 1 and 2 above.
+
+The dev servers use the same ports as the containers (8000 and 5173), so if you ran `make up`,
+stop the console and backend containers first; Postgres keeps running:
+
+```bash
+docker compose stop frontend backend
+```
+
+Then:
 
 ```bash
 make install                                # uv sync (backend) + npm install (frontend)

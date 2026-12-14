@@ -1,4 +1,4 @@
-.PHONY: setup seed install dev-backend dev-frontend test test-backend test-frontend lint up down logs ps db-shell migrate migration db-reset sdk-smoke
+.PHONY: setup seed install dev-backend dev-frontend test test-backend test-frontend lint up down logs logs-frontend open ps db-shell migrate migration db-reset sdk-smoke
 
 setup:
 	python3 scripts/init_env.py
@@ -39,7 +39,14 @@ down:
 	docker compose down
 
 logs:
-	docker compose logs -f backend
+	docker compose logs -f backend frontend
+
+logs-frontend:
+	docker compose logs -f frontend
+
+open:
+	@echo "Console: http://localhost:5173"
+	@echo "API:     http://localhost:8000"
 
 ps:
 	docker compose ps

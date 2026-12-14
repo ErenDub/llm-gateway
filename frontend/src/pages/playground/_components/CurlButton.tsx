@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 
 import { Button } from '@/ui/primitives/button'
-import { apiBaseUrl } from '@/config'
+import { absoluteApiBaseUrl } from '@/config'
 
 import { buildCurl, type CurlRequest } from '@/lib/playground/buildCurl'
 
@@ -12,7 +12,7 @@ export function CurlButton({ request }: { request: CurlRequest }) {
   const [fallback, setFallback] = useState<string | null>(null)
 
   async function copy(): Promise<void> {
-    const command = buildCurl(apiBaseUrl, request)
+    const command = buildCurl(absoluteApiBaseUrl, request)
     try {
       await navigator.clipboard.writeText(command)
       setFallback(null)

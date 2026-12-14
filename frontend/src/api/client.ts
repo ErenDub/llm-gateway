@@ -1,5 +1,5 @@
 import { getAdminToken } from '@/auth/adminToken'
-import { apiBaseUrl } from '@/config'
+import { apiBaseUrl, apiBaseUrlLabel } from '@/config'
 
 import type { components } from './schema'
 
@@ -124,7 +124,7 @@ export function buildRequest(
 export function toNetworkError(error: unknown): unknown {
   if (!(error instanceof TypeError)) return error
   return new ApiError(
-    `Cannot reach the gateway at ${apiBaseUrl}. Is the backend running?`,
+    `Cannot reach the gateway at ${apiBaseUrlLabel}. Is the backend running?`,
     { status: 0 },
   )
 }

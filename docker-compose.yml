@@ -22,6 +22,30 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      # The image has no curl, so the check uses Python.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/healthz', timeout=3).status == 200 else 1)"
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Same origin: nginx proxies the API to the backend service.
+        VITE_API_BASE_URL: ""
+    ports:
+      - "5173:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

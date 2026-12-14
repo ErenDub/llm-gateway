@@ -17,7 +17,7 @@ class SeedAttempt:
     deployment: str = "test-deployment"
     provider: str = "test-provider"
     model_id: str = "test-vendor/test-model"
-    status_code: int | None = None
+    status_code: int | None = 200
     error: str | None = None
     latency_ms: int = 1
     attempt_no: int | None = None  # None: position in the list

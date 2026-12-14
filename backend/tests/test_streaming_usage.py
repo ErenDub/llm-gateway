@@ -74,7 +74,7 @@ async def _only_row(db_session: AsyncSession, resp: httpx.Response) -> RequestLo
 
 
 async def _attempts(db_session: AsyncSession) -> list[tuple[str, int | None]]:
-    """``(deployment, status_code)`` per attempt row; a successful one has no status."""
+    """``(deployment, status_code)`` per attempt row."""
     stmt = select(RequestAttempt).order_by(RequestAttempt.attempt_no)
     return [(a.deployment, a.status_code) for a in (await db_session.scalars(stmt)).all()]
 
@@ -109,7 +109,7 @@ async def test_completed_stream_is_recorded(
     _assert_streamed(row, "test-chat.primary")
     _assert_usage(row, (1000, 500), "0.00200000")
     assert row.error_type is None
-    assert await _attempts(db_session) == [("test-chat.primary", None)]
+    assert await _attempts(db_session) == [("test-chat.primary", 200)]
 
 
 async def test_fallback_is_priced_with_serving_deployment(
@@ -132,7 +132,7 @@ async def test_fallback_is_priced_with_serving_deployment(
     assert row.error_type is None
     assert await _attempts(db_session) == [
         ("test-chat.primary", 503),
-        ("test-chat.secondary", None),
+        ("test-chat.secondary", 200),
     ]
 
 
@@ -226,7 +226,7 @@ async def test_mid_stream_error_is_recorded_as_interrupted(
     _assert_usage(row, tokens, cost)
     assert row.error_type == "stream_interrupted"
     assert row.error_message == "upstream broke"
-    assert await _attempts(db_session) == [("test-chat.primary", None)]
+    assert await _attempts(db_session) == [("test-chat.primary", 200)]
 
 
 def _warnings(caplog: pytest.LogCaptureFixture, request_id: str) -> list[str]:

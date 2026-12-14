@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 # Upstream routing params are never forwarded: fallback is implemented in the gateway.
 FORBIDDEN_UPSTREAM_FIELDS = ("models", "route")
 BAD_GATEWAY = 502
+HTTP_OK = 200
 
 
 def _upstream_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -65,7 +66,7 @@ def _ok_attempt(attempt_no: int, deployment: Deployment, latency_ms: int) -> Att
         provider=deployment.provider,
         model_id=deployment.model_id,
         ok=True,
-        status_code=None,
+        status_code=HTTP_OK,
         error_kind=None,
         error_message=None,
         latency_ms=latency_ms,

@@ -96,7 +96,7 @@ def _ok_attempt() -> Attempt:
         provider=DEPLOYMENT.provider,
         model_id=DEPLOYMENT.model_id,
         ok=True,
-        status_code=None,
+        status_code=200,
         error_kind=None,
         error_message=None,
         latency_ms=1,

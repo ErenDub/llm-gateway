@@ -33,7 +33,7 @@ PAYLOAD: dict[str, Any] = {
     "stream_options": {"include_usage": False},
 }
 CHUNKS = make_stream(["Hel", "lo"], usage=(3, 4))
-OK = Expected()
+OK = Expected(status_code=200)
 
 
 def error_event(code: int) -> list[dict[str, Any]]:

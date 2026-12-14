@@ -87,7 +87,7 @@ def _assert_ok_attempt(attempt: RequestAttempt, attempt_no: int, deployment: str
     assert attempt.deployment == deployment
     assert attempt.provider == PROVIDER
     assert attempt.model_id
-    assert attempt.status_code is None
+    assert attempt.status_code == 200
     assert attempt.error is None
     assert attempt.latency_ms >= 0
 

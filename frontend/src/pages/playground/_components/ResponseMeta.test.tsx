@@ -35,7 +35,7 @@ function attempt(no: number, name: string, error: string | null): Attempt {
     deployment: `fast-chat.${name}`,
     provider: 'kodikrouter',
     model_id: `vendor-${name}/${name}-model`,
-    status_code: error ? 503 : null,
+    status_code: error ? 503 : 200,
     error,
     latency_ms: no * 10,
     created_at: '2026-01-01T00:00:00Z',

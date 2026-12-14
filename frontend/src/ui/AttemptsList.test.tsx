@@ -13,7 +13,7 @@ function attempt(overrides: Partial<Attempt> = {}): Attempt {
     deployment: 'fast-chat.gemma',
     provider: 'kodikrouter',
     model_id: 'google/gemma-3-27b-it',
-    status_code: null,
+    status_code: 200,
     error: null,
     latency_ms: 120,
     created_at: '2026-01-01T00:00:00Z',

@@ -180,7 +180,7 @@ export function requestDetail(attempts = 1): RequestDetail {
       deployment: deployment.name,
       provider: deployment.provider,
       model_id: deployment.model_id,
-      status_code: failed ? 503 : null,
+      status_code: failed ? 503 : 200,
       error: failed ? 'http: injected: status 503' : null,
       latency_ms: 120,
       created_at: NOW,

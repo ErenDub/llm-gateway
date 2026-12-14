@@ -8,9 +8,9 @@ type Attempt = RequestDetail['attempts'][number]
 /** The gateway stores an injected fault as "<kind>: injected: <message>". */
 const INJECTED = /^((?:http|timeout): )?injected: /
 
-/** A successful attempt is stored with neither a status code nor an error. */
+/** Failed: an error status, or an error without one, such as a timeout. */
 function outcome({ status_code, error }: Attempt) {
-  const failed = status_code !== null || error !== null
+  const failed = error !== null || (status_code !== null && status_code >= 400)
   if (!failed) return { failed, injected: false, text: 'OK' }
   const text = error ?? `HTTP ${status_code}`
   return {

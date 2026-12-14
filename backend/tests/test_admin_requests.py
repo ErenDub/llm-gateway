@@ -159,7 +159,7 @@ async def test_request_detail_orders_attempts_by_attempt_no(
         attempts=[
             SeedAttempt(attempt_no=3, deployment="third"),
             SeedAttempt(attempt_no=1, deployment="first", status_code=503, error="http: down"),
-            SeedAttempt(attempt_no=2, deployment="second", error="timeout: slow"),
+            SeedAttempt(attempt_no=2, deployment="second", status_code=None, error="timeout: slow"),
         ],
     )
 
@@ -200,7 +200,7 @@ async def _seed_attempts(db_session: AsyncSession, create_api_key: CreateApiKey)
     for attempts in (
         [a("a1", 10, 503, "http: injected: status 503"), b(20)],
         [a("a2", 50, error="timeout: timed out"), b(40)],
-        [a("a1", 30)],
+        [a("a1", 30, 200)],
     ):
         await add_request(
             db_session, api_key=key, alias="m", created_at=_march(11), attempts=attempts

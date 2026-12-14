@@ -105,7 +105,7 @@ async def test_retryable_failure_is_served_by_secondary(
     assert (row.status_code, row.final_deployment) == (200, "test-chat.secondary")
     assert await _attempts(db_session) == [
         ("test-chat.primary", 503),
-        ("test-chat.secondary", None),
+        ("test-chat.secondary", 200),
     ]
 
 

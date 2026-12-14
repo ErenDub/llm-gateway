@@ -35,7 +35,7 @@ SINGLE_DEPLOYMENT = ("test-single.only", "vendor-a/model-4")
 
 @dataclass(frozen=True)
 class Expected:
-    """Expected shape of one attempt: None status/kind means success."""
+    """Expected shape of one attempt: a None kind means success."""
 
     status_code: int | None = None
     error_kind: ErrorKind | None = None
@@ -45,7 +45,7 @@ class Expected:
         return self.error_kind is None
 
 
-OK = Expected()
+OK = Expected(status_code=200)
 
 
 def http_error(status: int) -> ProviderError:

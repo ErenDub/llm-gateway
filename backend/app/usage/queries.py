@@ -246,8 +246,8 @@ async def get_request(session: AsyncSession, request_id: UUID) -> RequestDetail 
 
 
 def _is_failed_attempt() -> ColumnElement[bool]:
-    """A successful attempt is stored with neither a status code nor an error."""
-    return or_(RequestAttempt.status_code.is_not(None), RequestAttempt.error.is_not(None))
+    """An error status or a recorded error; a timeout has an error but no status."""
+    return or_(RequestAttempt.status_code >= 400, RequestAttempt.error.is_not(None))
 
 
 def _is_injected_attempt() -> ColumnElement[bool]:

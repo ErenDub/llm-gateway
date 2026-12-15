@@ -35,6 +35,7 @@ async def add_request(
     output_tokens: int = 0,
     cost: str = "0",
     stream: bool = False,
+    cancelled: bool = False,
     final_deployment: str | None = None,
     attempts: Sequence[SeedAttempt] = (),
 ) -> RequestLog:
@@ -49,6 +50,7 @@ async def add_request(
         output_tokens=output_tokens,
         cost=Decimal(cost),
         stream=stream,
+        cancelled=cancelled,
         final_deployment=final_deployment,
         latency_ms=1,
         attempts=[

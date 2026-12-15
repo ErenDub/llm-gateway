@@ -303,7 +303,12 @@ The status was already 200, so there is no fallback, although a 503 before the f
 have moved on. The upstream call is real, and no usage arrives before the cut, so the tokens and
 cost are recorded as estimates.
 
-### 7. Remove all faults
+### 7. Cancel a stream
+
+Press Stop in the Playground during a long answer. The request shows Cancelled with ≈ estimated
+tokens on the Usage page.
+
+### 8. Remove all faults
 
 ```bash
 curl -s -X DELETE http://localhost:8000/admin/faults -H "Authorization: Bearer $ADMIN"
@@ -312,7 +317,7 @@ curl -s http://localhost:8000/admin/faults -H "Authorization: Bearer $ADMIN"; ec
 
 The delete prints nothing (204), and the list is now `{"data":[]}`.
 
-### 8. See it in the console
+### 9. See it in the console
 
 Open http://localhost:5173 and log in with the admin token (`echo $ADMIN`).
 
@@ -327,7 +332,7 @@ Open http://localhost:5173 and log in with the admin token (`echo $ADMIN`).
 - **Playground:** to watch a fallback live, set the 503 fault from step 3 again, paste your key
   (`echo $KEY`), keep the model on `fast-chat` and send a message. The panel under the reply shows
   **Served by** `fast-chat.qwen-flash`, **2 attempts** and "fell back after 1 failure"; expand
-  **Attempts** for the list. Then repeat step 7 to remove the fault.
+  **Attempts** for the list. Then repeat step 8 to remove the fault.
 
 ## Architecture
 
@@ -393,7 +398,7 @@ Requests rejected at step 2 or 3 are not recorded in usage.
   error), `upstream_stream_truncated` (the stream just stopped) or the code a failed request would
   get, such as `upstream_timeout`. The `openai` SDK raises it as `APIError`.
 - **Usage is recorded in the generator's `finally`**, after the upstream is closed, so it also
-  happens when the client disconnects. The gateway always asks upstream for usage, and passes it
+  happens when the client disconnects, billed as described in decision 14. The gateway always asks upstream for usage, and passes it
   on only if the client set `stream_options.include_usage`.
 
 ### Project structure
@@ -530,8 +535,8 @@ Postgres schema is managed with Alembic (`backend/alembic/`). The database URL i
      usage, it is sent as a separate chunk with empty `choices`, matching OpenAI's stream format;
      if not, usage is removed and the chunk's choices are kept.
    - *Trade-off:* a stream that ends before usage arrives has no upstream figures. An interrupted
-     one is estimated (decision 14); a cancelled or completed one is recorded with 0 tokens and
-     0 cost.
+     one, or one cut short by a client disconnect, is estimated (decision 14); a completed one is
+     recorded with 0 tokens and 0 cost.
 
 7. **Responses are rebuilt from an allowlist.** Upstream-only fields such as `provider`,
    `openrouter_metadata`, `native_finish_reason` and `usage.cost` are dropped, and `model` is set
@@ -597,6 +602,10 @@ Postgres schema is managed with Alembic (`backend/alembic/`). The database URL i
       with a bare `[DONE]` would pass a cut reply off as a whole one.
     - *Trade-off:* the client has to handle an error after a 200, and an estimated cost can differ
       from what the upstream bills.
+    - *Cancellation:* a client disconnect mid-stream closes the upstream request and bills partial
+      usage: upstream usage if it arrived, otherwise an estimate of the prompt plus the text
+      actually delivered (`usage_estimated`). No error event is sent, and the request is recorded
+      as `cancelled` with no `error_type`, so cancelled requests are not counted as errors.
 
 ## Notable libraries
 
@@ -761,14 +770,14 @@ Deliverables:
 
 | Extra                  | Status   | What is in the code                                                                 |
 | ---------------------- | -------- | ----------------------------------------------------------------------------------- |
-| Cancellation           | Partial  | Streams close the upstream and are recorded as cancelled; non-streaming calls run on |
+| Cancellation           | ✅ Done  | Stop button, upstream cancelled on disconnect, partial usage recorded               |
 | Mid-stream failure     | ✅ Done  | Error event, then `[DONE]`; recorded as `stream_interrupted`, with estimated tokens if no usage arrived |
 | Price sync             | Not done | Prices are copied by hand                                                           |
 | Circuit breaker        | Not done |                                                                                     |
 | Rate limits & budgets  | Not done |                                                                                     |
 | Routing strategies     | Not done | Catalog order only                                                                  |
 | Caching                | Not done |                                                                                     |
-| Token estimation       | Partial  | Used for interrupted streams; not yet for cancelled streams or completed streams without usage |
+| Token estimation       | Partial  | Used for interrupted and cancelled streams; not yet for completed streams without usage |
 | Tool calling           | Not done | `tools` and `tool_choice` are dropped                                               |
 | Second provider        | Not done | The provider interface and registry are ready; only KodikRouter is registered       |
 | Operations             | Partial  | CI and request IDs on all responses done; no JSON logs, Prometheus or load test     |
@@ -780,18 +789,15 @@ Deliverables:
   attempt. Silent upstreams can cost about the number of deployments × that timeout (3 × 60 s), and
   an upstream that keeps trickling bytes has no limit.
 - **A client disconnect only partly stops the work.**
-  - A streaming request cancelled mid-stream closes the upstream connection and is recorded as
-    cancelled, with 0 tokens and 0 cost (no partial usage yet).
-  - A disconnect before the first chunk is recorded once the first chunk arrives.
-  - A non-streaming request runs to completion when the client disconnects and is recorded with
-    full tokens and cost.
+  - A disconnect before the first chunk is only noticed once that chunk arrives.
+  - A non-streaming request runs to completion when the client disconnects and is billed in full.
   - Whether KodikRouter stops generating or billing when the connection closes is not verified.
 - **Mid-stream error events pass on the upstream's own message,** with the deployment's model ID
   replaced by the alias. Unlike errors before the stream, it is not swapped for a fixed message.
 - **Token estimates are approximate.** The upstream models use their own tokenizers, not
   `o200k_base`. Images, audio, reasoning and tool calls are not counted. If the encoding can't be
   loaded, a rough four characters per token is used.
-- **Estimates cover interrupted streams only.** A completed or cancelled stream without usage
+- **Estimates cover interrupted and cancelled streams only.** A completed stream without usage
   still records 0 tokens.
 - **Prices are estimates,** copied by hand from KodikRouter's catalog.
 - **SDK retries stack on gateway fallback.** The `openai` SDK retries 429 and 5xx responses by
@@ -809,8 +815,8 @@ Deliverables:
 
 In priority order:
 
-1. Estimate tokens for cancelled streams and for completed streams without usage, and cancel
-   non-streaming upstream calls when the client leaves.
+1. Estimate tokens for completed streams without usage, and cancel non-streaming upstream calls
+   when the client leaves.
 2. Add a total deadline per request.
 3. Sync prices from KodikRouter's catalog.
 4. Add a circuit breaker with a deployment health view.

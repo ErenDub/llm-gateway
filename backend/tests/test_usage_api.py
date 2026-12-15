@@ -98,6 +98,31 @@ async def test_totals_count_http_errors_and_interrupted_streams(
     }
 
 
+async def test_cancelled_requests_are_not_errors(
+    client: AsyncClient,
+    admin_headers: dict[str, str],
+    db_session: AsyncSession,
+    create_api_key: CreateApiKey,
+) -> None:
+    key, _ = await create_api_key()
+    for cancelled in (False, True):
+        await add_request(
+            db_session,
+            api_key=key,
+            alias="fast",
+            created_at=_march(11),
+            input_tokens=10,
+            output_tokens=3,
+            stream=True,
+            cancelled=cancelled,
+        )
+
+    body = await _get_usage(client, admin_headers, MARCH)
+
+    assert body["totals"]["requests"] == 2
+    assert (body["totals"]["errors"], body["totals"]["error_rate"]) == (0, 0.0)
+
+
 async def test_default_range_is_the_last_seven_days(
     client: AsyncClient,
     admin_headers: dict[str, str],

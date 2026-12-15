@@ -15,12 +15,14 @@ from starlette.requests import ClientDisconnect
 from starlette.types import Message
 
 from app.api.deps import AuthenticatedKey
+from app.billing.pricing import cost_for_deployment
 from app.catalog import load_catalog
 from app.db.models import RequestLog
 from app.providers import ProviderError
 from app.routing.types import Attempt, StreamHandle, start_timer
 from app.services import streaming
 from app.services.streaming import SSE_DONE, StreamRelayResponse, StreamStats, stream_chunks
+from app.usage.estimate import estimate_input_tokens, estimate_output_tokens
 from tests.conftest import TEST_CATALOG_PATH
 from tests.fakes import FakeStep, FakeUpstreamStream, Hang, make_stream
 from tests.helpers import CreateApiKey
@@ -176,8 +178,9 @@ async def test_mid_stream_failure_sends_one_error_event_then_done(
 async def test_closing_the_relay_records_a_cancelled_request(
     relay: Relay, db_session: AsyncSession, consumed: int
 ) -> None:
-    agen = await relay.start(make_stream(["Hel", "lo"], usage=(3, 4)))
+    agen = await relay.start(make_stream(["Hel", "lo"]))
     events = [await anext(agen) for _ in range(consumed)]
+    forwarded = "".join(_contents(events))
     assert relay.upstream.close_count == 0
 
     await agen.aclose()
@@ -188,7 +191,41 @@ async def test_closing_the_relay_records_a_cancelled_request(
     assert relay.upstream.close_count == 1
     assert relay.stats.cancelled is True
     row = await _only_row(db_session, relay)
-    assert (row.cancelled, row.error_type) == (True, None)
+    assert (row.cancelled, row.error_type, row.usage_estimated) == (True, None, True)
+    assert row.input_tokens == estimate_input_tokens(MESSAGES) > 0
+    assert row.output_tokens == estimate_output_tokens(forwarded) > 0
+    assert row.cost == cost_for_deployment(DEPLOYMENT, row.input_tokens, row.output_tokens) > 0
+
+
+async def test_cancel_after_a_chunk_with_usage_bills_that_usage(
+    relay: Relay, db_session: AsyncSession
+) -> None:
+    chunks = make_stream(["Hel", "lo"], usage=(31, 17))
+    agen = await relay.start(chunks)
+    for _ in chunks:  # up to the usage chunk, short of [DONE]
+        await anext(agen)
+
+    await agen.aclose()
+
+    assert relay.upstream.close_count == 1
+    row = await _only_row(db_session, relay)
+    assert (row.cancelled, row.error_type, row.usage_estimated) == (True, None, False)
+    assert (row.input_tokens, row.output_tokens) == (31, 17)
+    assert row.cost == cost_for_deployment(DEPLOYMENT, 31, 17)
+
+
+async def test_cancel_after_an_empty_first_chunk_bills_only_the_prompt(
+    relay: Relay, db_session: AsyncSession
+) -> None:
+    agen = await relay.start(make_stream(["", "never read"]))
+    await anext(agen)
+
+    await agen.aclose()
+
+    row = await _only_row(db_session, relay)
+    assert (row.cancelled, row.error_type, row.usage_estimated) == (True, None, True)
+    assert row.input_tokens == estimate_input_tokens(MESSAGES) > 0
+    assert row.output_tokens == 0
 
 
 async def test_usage_is_recorded_from_the_raw_chunk_but_not_forwarded(

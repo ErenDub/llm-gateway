@@ -108,7 +108,8 @@ async def stream_chunks(
     has already started. A cancelled stream sends none: the client is gone.
 
     The outcome is noted in ``stats``. An interrupted stream without upstream usage is
-    recorded with tokens estimated from ``messages`` and the forwarded text. On every exit
+    recorded with tokens estimated from ``messages`` and the forwarded text; so is a
+    cancelled one, which stays ``cancelled`` with no error type. On every exit
     path, including client-disconnect cancellation, the upstream is closed and then usage
     is recorded once. A generator left suspended must be closed for that to happen: serve
     it with ``StreamRelayResponse``.
@@ -116,9 +117,9 @@ async def stream_chunks(
     stats.first_chunk_at = handle.first_chunk_at
     try:
         _note_chunk(stats, handle.first_chunk)
+        _note_forwarded(stats, handle.first_chunk)  # before yielding: a disconnect lands there
         for event in _events(handle.first_chunk, alias, include_usage):
             yield event
-        _note_forwarded(stats, handle.first_chunk)
         try:
             async for chunk in handle.upstream.chunks:
                 _note_chunk(stats, chunk)
@@ -130,9 +131,9 @@ async def stream_chunks(
                         stats, handle, alias, error.message, error_type, UPSTREAM_STREAM_ERROR
                     )
                     break
+                _note_forwarded(stats, chunk)
                 for event in _events(chunk, alias, include_usage):
                     yield event
-                _note_forwarded(stats, chunk)
             else:
                 if not _note_upstream_end(stats, request_id, handle):
                     yield _fail(
@@ -222,11 +223,11 @@ def _usage_record(
 
 
 def _token_usage(stats: StreamStats, messages: list[dict[str, Any]]) -> tuple[int, int, bool]:
-    """``(input, output, estimated)``: upstream usage, else estimates if interrupted."""
+    """``(input, output, estimated)``: upstream usage, else estimates if cut short."""
     usage = parse_usage(stats.usage)
     if usage is not None:
         return *usage, False
-    if stats.error_message is None:  # completed or cancelled
+    if stats.error_message is None and not stats.cancelled:  # completed
         return 0, 0, False
     output = estimate_output_tokens("".join(stats.forwarded_text))
     return estimate_input_tokens(messages), output, True

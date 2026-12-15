@@ -129,7 +129,9 @@ async def test_completed_stream_without_usage_is_not_estimated(
     assert row.error_message is None
 
 
-async def test_cancelled_stream_is_not_estimated(relay: Relay, db_session: AsyncSession) -> None:
+async def test_cancelled_stream_is_estimated_from_forwarded_text(
+    relay: Relay, db_session: AsyncSession
+) -> None:
     hang = Hang()
     events = await relay.start([*CONTENT, hang])
 
@@ -144,8 +146,23 @@ async def test_cancelled_stream_is_not_estimated(relay: Relay, db_session: Async
         await task
 
     row = await _only_row(db_session, relay)
-    _assert_usage(row, 0, 0, estimated=False)
-    assert (row.error_message, row.cancelled) == (None, True)
+    _assert_estimated(row)
+    assert (row.error_type, row.error_message, row.cancelled) == (None, None, True)
+
+
+async def test_cancelled_stream_keeps_the_upstream_usage(
+    relay: Relay, db_session: AsyncSession
+) -> None:
+    chunks = make_stream(["Hel", "lo"], usage=(31, 17))
+    events = await relay.start(chunks)
+    for _ in chunks:  # up to the usage chunk, short of [DONE]
+        await anext(events)
+
+    await events.aclose()
+
+    row = await _only_row(db_session, relay)
+    assert row.usage_estimated is False
+    assert (row.error_type, row.cancelled) == (None, True)
 
 
 async def test_endpoint_estimates_from_the_request_messages(
